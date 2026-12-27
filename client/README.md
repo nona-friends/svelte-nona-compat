@@ -149,15 +149,18 @@ clears the old view until the server index is read again.
 ### Files and exports
 
 Choose **Files** after connecting. Use **Previous file** and **Next file** to
-select an export or attachment. Enter an absolute destination directory or
-use **Choose folder**. Check the suggested name, then select **Save file**.
+select an export or attachment. Draft files come first, followed by the
+conversation trace when available, files on the active branch and the
+account archive. You can [preview an attachment](#preview-an-attachment)
+without choosing a destination. To save a copy, enter an absolute destination
+directory or use **Choose folder**. Check the suggested name, then select **Save file**.
 Use **Cancel** to stop a download and **Back to chat** to return. Select
 another branch in the transcript to see its attachments.
 
 | Choice | Data and permissions |
 | --- | --- |
 | Conversation JSON | The server's original version 1 `chat-ui-conversation-trace` for an owned conversation, including branches, tool results and attachment metadata. Up to 16 MiB. |
-| Attachment | Saved inline bytes or a file referenced by hash on the selected branch. The latter needs a Chat UI session and uses the deployment's output route. Up to 16 MiB per file. Inline data must also fit in the 32 MiB conversation response. |
+| Attachment | A draft snapshot, saved inline bytes or a file referenced by hash. The latter needs a Chat UI session and uses the deployment's output route. Up to 16 MiB per download. Inline data must also fit in the 32 MiB conversation response. |
 | Account ZIP | The server checks for a signed-in administrator and `ENABLE_DATA_EXPORT=true`. It allows one export per hour. The client limits the archive to 64 MiB and never retries automatically. |
 
 Use a private folder on a trusted device. Exports can contain sensitive text
@@ -171,6 +174,43 @@ checks ZIP directory records and the presence of `conversations.json` and
 `assistants.json`. ZIP64 is unsupported. The client does not decompress
 entries or verify CRCs. The [GTK test](../ci/downloads.sh) separately opens
 the saved test ZIP and checks its entries, contents and CRCs after restart.
+
+### Preview an attachment
+
+In **Files**, select an attachment and choose **Preview file**. **Local
+snapshot** opens the bytes chosen when you attached the file, even if you
+have since edited or deleted the original. Previewing that snapshot does
+not upload it. **Remove draft file** removes the selected attachment from
+the composer and leaves saved messages unchanged.
+
+* **Text** opens in a read-only view. Use **Previous page** and **Next page**
+  for long files. Text must be nonempty UTF-8 without NUL characters, up
+  to 1 MiB. The viewer accepts `text/*`, JSON, XML and CSV. Markup and
+  code appear as plain text.
+* **Images** open fitted to the window. **Zoom in** and **Zoom out** range
+  from 1× to 5×. Use **Left**, **Right**, **Up** and **Down** to pan, then
+  **Fit image** to reset. The viewer applies embedded EXIF orientation.
+  Static PNG and JPEG files can be up to 8 MiB, 4,096 pixels on either
+  side and 8,388,608 pixels in total. The [upload limit](#attachments)
+  for newly selected files is still 1 MiB.
+
+Use **Cancel preview** to stop loading. Press **Escape** or choose **Close
+preview** to return to the file list. Only **Save file** creates a lasting
+copy. Keep the packaged `chat-image` executable beside `native` for image
+previews. It receives image bytes through a pipe. Zooming and panning reuse
+the same bytes without fetching the file again.
+
+Saved inline data opens locally. A saved hash or **Reused attachment**
+requires a Chat UI session on the connected server. Bearer sessions cannot
+read that route. The viewer checks the response type and size. It permits
+a different text type only among plain text, JSON, XML, CSV and Markdown,
+and still checks UTF-8 and the saved hash. It never loads external URLs.
+
+The [pinned uploader](https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/server/files/uploadFile.ts)
+computes SHA-256 over the result of `File.text()`, even for images. The
+viewer checks that same identifier. Different binary files can decode
+to the same text, so a matching identifier cannot prove byte-for-byte
+integrity. The client also checks the image format and dimensions.
 
 ### Profile settings
 
@@ -283,7 +323,7 @@ The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit. Complete conversation
 reads and streams have a 32 MiB limit. Operations time out after two minutes,
 with a fresh timeout per chat during search. Integrated OIDC login, rich content,
-file previews and custom tool servers are still open.
+interactive artifact previews and custom tool servers are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 
@@ -304,6 +344,12 @@ npm ci
 npm run prepare:client
 npm test
 ```
+
+These commands build the JavaScript entries and run the headless checks,
+including [attachment preview tests](preview.test.mjs). For the native
+application, follow the [Linux build instructions](../README.md#build-from-source).
+The client needs Nona's `--module` flag and `bash ci/image.sh` builds
+the companion `out/chat-image` executable.
 
 `fetch.mjs` verifies each file against a pinned SHA-256 digest and stores
 the original bytes under `client/upstream/`. Repeating the preparation step

@@ -4,9 +4,10 @@ log=out/receipts
 mkdir -p "$log"
 if [[ ${1:-} != display ]]; then
   (cd out && sha256sum -c SHA256SUMS)
-  ldd out/native | tee "$log/libraries.txt"
+  ldd out/native out/chat-image | tee "$log/libraries.txt"
+  if grep -Fq 'not found' "$log/libraries.txt"; then exit 1; fi
   export LANG=C.UTF-8 GDK_BACKEND=x11 GSK_RENDERER=cairo
-  exec timeout -k 5 210 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/desktop.sh display
+  exec timeout -k 5 360 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/desktop.sh display
 fi
 
 tmp=$(mktemp -d "$PWD/out/session.XXXXXXXX")

@@ -1,6 +1,8 @@
 import { mount } from './src/index.js'
+import { registerImage, retainImage } from './src/image-source.js'
 import App from './client/App'
 import Deferred from './tests/Deferred.svelte'
+import Image from './tests/Image.svelte'
 import Password from './tests/Password.svelte'
 import { check } from './client/check.js'
 import { caption, chunk, chunkSize } from './client/display.js'
@@ -58,6 +60,11 @@ class Window {
   constructor(options) { this.close = options.onEvent; win = this }
   setRoot(root) { this.root = root; return this }
   open() { this.opened = true }
+  addShortcut(keyval, modifiers, fn) {
+    assert(!this.escape && keyval === 0xff1b && !modifiers, 'Unexpected shortcut')
+    this.escape = () => fn({ type: 'shortcut', keyval, modifiers })
+    return () => { this.escape = null }
+  }
   dispose() { this.root.dispose(); disposals++ }
 }
 
@@ -78,6 +85,48 @@ function button(label) {
   if (exact) return exact
   assert(buttons.length === 1, 'Missing or ambiguous button ' + label + ' in ' + view())
   return buttons[0]
+}
+
+function checkImages() {
+  const closed = []
+  const first = registerImage('/proc/self/fd/10', () => closed.push(10))
+  const second = registerImage('/proc/self/fd/11', () => closed.push(11))
+  const current = () => visible().find(w => w.kind === 'image')
+  const preview = mount({ Window, Element }, Image, {
+    trace: true, props: ({ addShortcut }) => ({ first: first.src, second: second.src, addShortcut })
+  })
+  const widget = current()
+  assert(widget?.props.src === '/proc/self/fd/10' && widget.props.role === 'img' &&
+    widget.props.accessibleName === 'Sunrise' && widget.props.imageFit === 'contain' &&
+    widget.props.width === 'fill' && widget.props.height === 180, 'Missing accessible image')
+  first.dispose()
+  first.dispose()
+  assert(!closed.length, 'Still-visible PNG released before commit')
+  button('Next image').listener()
+  assert(current() === widget && widget.props.src === '/proc/self/fd/11' &&
+    widget.props.height === 240 && widget.props.accessibleName === 'Sunset' &&
+    closed.join() === '10', 'Replacing the image lost the widget or leaked its old PNG')
+  button('Toggle image').listener()
+  assert(!current() && widget.disposed && closed.length === 1, 'Hidden image was not detached')
+  button('Toggle image').listener()
+  const restored = current()
+  assert(restored !== widget && restored?.props.src === '/proc/self/fd/11', 'Image not restored')
+  const escape = win.escape
+  escape()
+  assert(!current() && restored.disposed, 'Empty image source still occupies space')
+  button('Next image').listener()
+  second.dispose()
+  preview.unmount()
+  assert(!win.escape, 'Shortcut remained registered')
+  escape()
+  assert(closed.join() === '10,11' && active === 0, 'Image teardown leaked widgets or descriptors')
+  const reused = registerImage('/proc/self/fd/10', () => closed.push(10))
+  for (const src of [first.src, '/proc/self/fd/10', '/tmp/untrusted.png', 'https://example.com/image.png']) {
+    let rejected = false
+    try { retainImage(src) } catch { rejected = true }
+    assert(rejected, 'Unexpected external or stale image source')
+  }
+  reused.dispose()
 }
 
 const long = 'a'.repeat(chunkSize - 1) + '🐝' + 'b'.repeat(chunkSize - 2) + '🌳'
@@ -171,6 +220,13 @@ setTimeout(() => {
     assert(lines.some(line => line.includes('entry Private field')), 'Missing accessible field name')
     assert(!lines.some(line => line.includes('dummy-')), 'Password in native trace')
     assert(disposals === 3 && active === 0, 'Password widget leaked')
+    try {
+      console.log = line => lines.push(line)
+      checkImages()
+    } finally { console.log = log }
+    assert(lines.some(line => line.includes('image Sunset')), 'Missing accessible image trace')
+    assert(!lines.some(line => line.includes('/proc/self/fd/')), 'Image path in native trace')
+    assert(disposals === 4 && active === 0, 'Image window leaked')
     console.log('PASS client interactions and teardown')
   }, 0)
 }, 0)

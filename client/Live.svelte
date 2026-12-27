@@ -9,7 +9,9 @@
   import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
   import { supportsTools } from './tools.js'
   import { formatTools } from './tool-display.js'
-  import { choices, downloadWriter } from './files.js'
+  import { previewAttachment } from './preview.js'
+  import { imageFrame } from './image-codec.js'
+  import { choices, downloadWriter, matchChoice } from './files.js'
   import HistoryRow from './history-row.svelte'
   import { historyPage, historyDetail, historyTitle, rowsPerPage } from './history.js'
   import { matchPosition, matchSplit, searchMessages, transcriptChunk } from './search.js'
@@ -17,7 +19,7 @@
   import { turnEnded } from './model-api.js'
   import { capabilities, cardsPerPage, checkMissingModel, modelDescription, modelName, modelPage, providerLabel } from './models-view.js'
 
-  let { endpoint = '', credentials: startup = {}, testSession = false, chooseFile, chooseFolder } = $props()
+  let { endpoint = '', credentials: startup = {}, testSession = false, chooseFile, chooseFolder, addShortcut } = $props()
   let credentials = $state.raw({ ...startup })
   let tokenSession = $state(!!startup.token)
   let accountOpen = $state(false)
@@ -112,6 +114,7 @@
   let canShare = $derived(!!conversation && !readOnly && !waiting && !navigating &&
     !generating && path.some(m => m.from === 'user') && turnEnded(conversation))
   let filesOpen = $state(false)
+  let fileAction = $state('')
   let historyOpen = $state(false)
   let historyRows = $state.raw(null)
   let historyQuery = $state('')
@@ -236,15 +239,94 @@
     })
   }
 
+  let media = $state.raw(null)
+  let frame = $state.raw(null)
+  let zoom = $state(1)
+  let panX = $state(0)
+  let panY = $state(0)
+  let panLimit = $derived(2 * (zoom - 1))
+  let mediaPage = $state(0)
+  let mediaPages = $derived(Math.max(1, Math.ceil((media?.text?.length || 0) / chunkSize)))
+
+  function closePreview() {
+    if (busy) stop('Preview cancelled')
+    frame?.dispose()
+    frame = media = null
+    mediaPage = 0
+    status = 'Choose a file to preview or save.'
+  }
+  $effect(() => {
+    if (!media || !addShortcut) return
+    // GDK_KEY_Escape, matching ImageLightbox.svelte at the pinned revision.
+    return addShortcut(0xff1b, 0, closePreview)
+  })
+  function removeDraftFile() {
+    const index = download?.draft
+    if (busy || index === undefined || attachments[index] !== download.file) return
+    setAttachments(attachments.filter((_, i) => i !== index))
+    downloads = choices(conversation, path, attachments)
+    selectFile(Math.min(index, downloads.length - 1))
+    status = 'Removed from draft. Saved messages are unchanged.'
+  }
+  function previewFile() {
+    const file = download?.file
+    if (!file || busy) return
+    fileAction = 'preview'
+    run('Opening preview…', async (signal, active) => {
+      const result = await previewAttachment(session, conversation?.id, file, signal)
+      if (!active()) return
+      const next = result.kind === 'image' ? await imageFrame(result, 1, 0, 0, signal) : null
+      if (!active()) { next?.dispose(); return }
+      zoom = 1
+      panX = panY = mediaPage = 0
+      frame = next
+      media = next ? { ...result, width: next.width, height: next.height } : result
+      status = result.kind === 'text' ? 'Text preview' : 'Image preview'
+    })
+  }
+  function reposition(scale, x, y) {
+    if (!frame || busy) return
+    run('Rendering image…', async (signal, active) => {
+      const next = await imageFrame(media, scale, x, y, signal)
+      if (!active()) { next.dispose(); return }
+      const previous = frame
+      frame = next
+      zoom = scale
+      panX = x
+      panY = y
+      previous.dispose()
+      status = 'Image preview'
+    })
+  }
+  function scaleTo(scale) {
+    const axis = pos => zoom === 1 ? scale - 1 : Math.round(pos * (scale - 1) / (zoom - 1))
+    reposition(scale, axis(panX), axis(panY))
+  }
+
   function selectFile(index) {
     selectedFile = index
     filename = downloads[index].name
-    status = 'Choose a destination and a new filename.'
+    status = downloads[index].kind === 'file' ? 'Preview this attachment or save a copy.' :
+      'Choose a destination and a new filename.'
   }
   function openFiles() {
-    downloads = choices(conversation, path)
+    downloads = choices(conversation, path, attachments)
     selectFile(0)
     filesOpen = true
+  }
+  function refreshFiles() {
+    if (!filesOpen) return
+    const list = choices(conversation, path, attachments)
+    const index = matchChoice(list, download)
+    downloads = list
+    if (index >= 0) {
+      selectedFile = index
+      return
+    }
+    if (fileAction) stop('Files changed')
+    if (media) closePreview()
+    selectFile(0)
+    status = 'The selected attachment is no longer on this branch. Choose a file again.'
   }
   function closeFiles() {
     filesOpen = false
@@ -263,11 +345,13 @@
   }
   function saveFile() {
     const item = download
+    if (!item || busy) return
+    fileAction = 'save'
     run('Downloading…', async (signal, active) => {
       const save = downloadWriter(directory, filename, item)
       const bytes = item.kind === 'archive' ? await session.exportArchive(signal)
         : item.kind === 'trace' ? await session.exportTrace(conversation.id, signal)
-        : await session.downloadAttachment(conversation.id, item.file, signal)
+        : await session.downloadAttachment(conversation?.id, item.file, signal)
       if (!active()) return
       save(bytes)
       status = 'Saved ' + bytes.length + ' bytes'
@@ -579,6 +663,7 @@
       detach()
       conversation = saved
       path = chain
+      refreshFiles()
       cursor = Math.max(0, chain.findIndex(m => m.id === selected))
       history = history.map(row => row.id === chat.id ? { ...row, title: saved.title } : row)
       if (replayTarget(saved)) {
@@ -627,6 +712,7 @@
     const previous = request
     if (!previous) return
     request = null
+    fileAction = ''
     generation = null
     restoreTranscript()
     clearTimeout(previous.timeout)
@@ -652,7 +738,7 @@
     shareWrite = ''
     scanning = false
   }
-  $effect(() => () => { detach(); stop('Closed') })
+  $effect(() => () => { detach(); stop('Closed'); frame?.dispose() })
 
   function cancel() {
     const point = canStop ? subscription : generation
@@ -705,7 +791,7 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT', 'CHAT_ACCOUNT'].includes(error.code) ? error.message
+      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT', 'CHAT_ACCOUNT', 'CHAT_PREVIEW'].includes(error.code) ? error.message
         : error.status ? httpStatus(error.status)
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (shareWrite === 'publish' && error.uncertain) sharePhase = 'unknown'
@@ -717,6 +803,7 @@
     } finally {
       clearTimeout(task.timeout)
       if (active()) {
+        fileAction = ''
         changingModel = false
         choosingDefault = false
         deleting = false
@@ -1495,7 +1582,7 @@
     <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
     <button class="compact" onclick={reloadModels} disabled={!connected || navigating}>Models</button>
     <button class="compact" onclick={openHistory} disabled={!connected || navigating}>History</button>
-    <button class="compact" onclick={openFiles} disabled={!connected || navigating}>Files</button>
+    <button class="compact" onclick={openFiles} disabled={!connected || busy}>Files</button>
     <button class="compact" onclick={() => sharePanel(true)} disabled={!connected || navigating}>Share</button>
   </section>
   <p class="hint">{(modelHint ? modelHint + '   ' : '') + (attachments.length ?
@@ -1750,7 +1837,36 @@
       </section>
     </div>
   </div>
-  <div class="workspace" hidden={!filesOpen}>
+  <div class="workspace" hidden={!media}>
+    <section class="toolbar">
+      <p class="heading">{caption(media?.name)}</p>
+      <button onclick={closePreview}>Close preview</button>
+    </section>
+    <p class="hint">{status + '   ·   ' + caption(media?.mime) + '   ·   ' + (media?.size || 0) + ' bytes' +
+      (frame ? '   ·   ' + media.width + ' × ' + media.height : '')}</p>
+    <textarea readonly hidden={media?.kind !== 'text'} aria-label="Attachment contents"
+      value={chunk(media?.text || '', mediaPage)}></textarea>
+    <section hidden={media?.kind !== 'text'}>
+      <p>Page {mediaPage + 1} of {mediaPages}</p>
+      <button disabled={mediaPage === 0} onclick={() => mediaPage = mediaPage - 1}>Previous page</button>
+      <button disabled={mediaPage + 1 >= mediaPages} onclick={() => mediaPage = mediaPage + 1}>Next page</button>
+    </section>
+    <img hidden={!frame} src={frame?.src} alt={caption(media?.name)} fit="contain" />
+    <section hidden={!frame}>
+      <p>{zoom + '×   ·   ' + (zoom === 1 ? 'Fit to window' : 'Column ' + (panX + 1) + ', row ' + (panY + 1))}</p>
+      <button class="compact" disabled={busy || zoom === 1} onclick={() => scaleTo(1)}>Fit image</button>
+      <button class="compact" disabled={busy || zoom === 1} onclick={() => scaleTo(zoom - 1)}>Zoom out</button>
+      <button class="compact" disabled={busy || zoom === 5} onclick={() => scaleTo(zoom + 1)}>Zoom in</button>
+    </section>
+    <section hidden={!frame}>
+      <p class="hint">Pan the enlarged image</p>
+      <button class="compact" disabled={busy || panX <= 0} onclick={() => reposition(zoom, panX - 1, panY)}>Left</button>
+      <button class="compact" disabled={busy || panX >= panLimit} onclick={() => reposition(zoom, panX + 1, panY)}>Right</button>
+      <button class="compact" disabled={busy || panY <= 0} onclick={() => reposition(zoom, panX, panY - 1)}>Up</button>
+      <button class="compact" disabled={busy || panY >= panLimit} onclick={() => reposition(zoom, panX, panY + 1)}>Down</button>
+    </section>
+  </div>
+  <div class="workspace" hidden={!filesOpen || !!media}>
     <section class="toolbar">
       <p class="heading">Files and exports</p>
       <button onclick={closeFiles} disabled={busy}>Back to chat</button>
@@ -1774,9 +1890,18 @@
     <p>File name</p>
     <section>
       <input aria-label="File name" disabled={busy} value={filename} oninput={e => filename = e.target.value} />
-      <button onclick={busy ? cancel : saveFile} disabled={choosing || !directory || !filename}>
-        {busy ? 'Cancel' : 'Save file'}
+      <button onclick={fileAction === 'save' ? () => stop('Download cancelled') : saveFile}
+        disabled={choosing || !directory || !filename || (busy && fileAction !== 'save')}>
+        {fileAction === 'save' ? 'Cancel' : 'Save file'}
       </button>
+    </section>
+    <section hidden={download?.kind !== 'file'}>
+      <button disabled={choosing || (busy && fileAction !== 'preview')}
+        onclick={fileAction === 'preview' ? () => stop('Preview cancelled') : previewFile}>
+        {fileAction === 'preview' ? 'Cancel preview' : 'Preview file'}
+      </button>
+      <button hidden={download?.draft === undefined} disabled={busy} onclick={removeDraftFile}>Remove draft file</button>
+      <p class="hint">{download?.draft !== undefined ? 'Draft and saved files are separate.' : 'Only the active branch is shown.'}</p>
     </section>
     <p class="hint">Files can include sensitive conversations and tool data. Use a private folder.</p>
     <p class="hint">Existing files are never replaced. Only save content from a trusted deployment.</p>

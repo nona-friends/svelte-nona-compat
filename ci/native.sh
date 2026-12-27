@@ -13,7 +13,8 @@ echo "client=$(git rev-parse HEAD) compiler=$revision"
   node dist/cli.js --version
 )
 sha256sum out/client.js
-timeout -k 15 600 node out/nona/dist/cli.js build out/client.js --target linux-x64 -o out/native
+timeout -k 15 600 node out/nona/dist/cli.js build out/client.js --module --target linux-x64 -o out/native
+bash ci/image.sh
 file out/native | grep -E 'ELF 64-bit.*x86-64'
 bash ci/archive.sh
 cat out/SHA256SUMS

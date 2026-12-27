@@ -3,8 +3,16 @@
 This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
 Connect to a Chat UI deployment, find and rename conversations, edit a question,
-retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
-tracks the remaining work, including OIDC login, file previews, tool authorization and model configuration.
+retry an answer, preview attachments or start a new chat. The [compatibility matrix](docs/compatibility.md)
+tracks the remaining work, including OIDC login, tool authorization and model configuration.
+
+Open **Files**, select an attachment and choose [Preview file](client/README.md#preview-an-attachment).
+Read text page by page or zoom and pan a PNG or JPEG. You can check a local
+snapshot before sending it or inspect a file on the selected branch without
+saving a copy. The [GTK check](ci/preview.sh) compares displayed pixels
+and checks text copied from the window after a restart.
+
+![Image preview with zoom and pan controls in the GTK client](docs/preview.png)
 
 Use [Account](client/README.md#account) to inspect the connected profile,
 check guest permissions, switch to read-only API access, disconnect locally
@@ -107,7 +115,9 @@ Local ELF SHA-256 is `5a8f0711ac62978818cc42add6079cb0e47e8c27ba9c8f23503cf45abd
 
 ## Try the client
 
-On Ubuntu 24.04 x86-64 install GTK 4 and fonts. Download the
+On Ubuntu 24.04 x86-64 install GTK 4, Cairo, GdkPixbuf and fonts
+(`libgtk-4-1`, `libcairo2`, `libgdk-pixbuf-2.0-0`, `fonts-dejavu-core`
+and `fonts-noto-color-emoji`). Download the
 `client-linux-x64` artifact from a successful [native check](https://github.com/nona-friends/svelte-nona-compat/actions/workflows/native.yml),
 unzip it and run these commands in the extracted directory.
 
@@ -118,22 +128,28 @@ sha256sum -c SHA256SUMS
 ./native
 ```
 
-The executable needs no Node.js, browser or developer tools.
+Keep the two verified executables, `native` and `chat-image`, together
+in a trusted directory. The client starts the helper for image previews.
+It needs writable `/dev/shm` and access to `/proc/self/fd`. Running the
+client requires no Node.js, browser or developer tools.
 Start with `./native --server https://your-chat-ui.example.org` to prefill the
 server or `./native --demo` for the offline editor. Use `--trace` only with
 the demo or synthetic test service. It can log drafts and conversations.
 
 ## Build from source
 
-Use Node.js 26.9.0 for the build, npm and the published Linux x64 Nona 0.38.0
-SDK on PATH. Only the last two commands require the SDK or GTK.
+Use Node.js 26.9.0, npm and the published Linux x64 Nona 0.38.0 SDK on
+PATH. For the [image helper](ci/image.sh), install `build-essential`,
+`pkg-config` and `libgdk-pixbuf-2.0-dev` on Ubuntu. The script uses
+`CC` or the system C compiler and links GdkPixbuf, GObject and GLib.
 
 ```sh
 npm ci
 npm run prepare:client
 npm test
 npm run test:consumer
-nona build out/client.js --target linux-x64 -o out/native
+nona build out/client.js --module --target linux-x64 -o out/native
+bash ci/image.sh
 ./out/native
 ```
 
@@ -141,9 +157,11 @@ The preparation step verifies the pinned upstream files and Apache 2.0
 license. `npm test` builds both entries, drives the compiled components
 through an in-memory GUI and checks editor identity, independent drafts,
 navigation, insertion, asynchronous updates and cleanup. It also tests the
-API client over loopback HTTP. `npm run test:consumer` installs the package
-in a fresh project and builds the README example. The same `out/probe.js` can be compiled
-for Windows x64 as a headless check. The hosted workflow builds the pinned
+API client over loopback HTTP, [preview limits](client/preview.test.mjs)
+and image lifetimes in the [renderer probe](probe.js).
+`npm run test:consumer` installs the package in a fresh project and builds
+both the counter and PNG examples below. The same `out/probe.js` can be compiled for
+Windows x64 as a headless check. The hosted workflow builds the pinned
 Nona source compiler, drives GTK under Xvfb and saves screenshots, process
 logs and a checksummed archive.
 
@@ -183,3 +201,43 @@ and reconnects the listeners. Templates update after events,
 timers and asynchronous work. General DOM, CSS, hydration, structural blocks, transitions and
 SvelteKit routing are outside this subset. Compiler internals can change
 between releases.
+
+### Display a PNG on Linux
+
+Import `{ openPng }` from `svelte-nona-compat/image`. This optional entry
+uses `nona:ffi`. Bundle the consuming app with
+`await bundle('entry.js', 'app.js', {}, { nativeModule: true })` and compile
+with `nona build app.js --module --target linux-x64 -o app`. The standard
+renderer and counter example do not need FFI. The Chat UI helper converts
+image attachments into PNG frames and is separate from the renderer package.
+
+Pass a `Uint8Array` of trusted PNG bytes to this component through the `bytes`
+prop. It opens the image once when mounted.
+
+```svelte
+<script>
+  import { openPng } from 'svelte-nona-compat/image'
+  let { bytes } = $props()
+  const image = openPng(bytes)
+  $effect(() => () => image.dispose())
+</script>
+<div class="workspace">
+  <img src={image.src} alt="Map of the route" fit="contain" />
+</div>
+```
+
+The source is valid only in this process. The renderer rejects paths and
+URLs. Width and height default to `fill` and also accept positive integer
+sizes. An empty source removes the image from the layout.
+
+Call `image.dispose()` when replacing the source or tearing down the
+component. Repeated disposal is safe. A visible widget retains the image
+until it changes source or leaves the scene. Keep the handle live if you
+intend to show it again after hiding it. See the [component](tests/Image.svelte)
+and [lifetime checks](probe.js).
+
+`openPng` accepts up to 36 MiB of encoded PNG data, 8,192 pixels per side
+and 16,777,216 pixels total. It uses glibc and Cairo on Linux. It removes
+the private temporary name in `/dev/shm` before writing any bytes and
+reads through `/proc/self/fd`. Chat UI applies stricter limits to incoming
+attachments before decoding them.

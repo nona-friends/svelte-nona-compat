@@ -43,12 +43,35 @@ again, switches chats and overwrites the file before sending. The service
 checks the original multipart bytes and requires a hash reference when
 editing the question. The restarted process displays the saved filename.
 [Attachment tests](../client/attachments.test.mjs) also cover the model's
-image permissions, metadata validation and multipart encoding. File previews,
-drag and drop, full size limits and visual model inference remain open.
+image permissions, metadata validation and multipart encoding. Drag and
+drop, the full upstream upload limit and visual model inference remain open.
 The [API tests](../client/api.test.mjs) also check error handling and malformed
 branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
+
+**Attachment previews, partial.** The [GTK scenario](../ci/preview.sh)
+uses [generated files](../ci/preview.py) on a loopback service. It rejects
+altered text, cancels a delayed read, pages through UTF-8 text and closes
+the viewer with Escape. It replaces both local originals after selection,
+checks the draft snapshots and removes one without changing the saved
+chat. [Pixel checks](../ci/preview_pixels.py) sample the [native viewer](preview.png)
+with a PNG, a JPEG with embedded orientation and a local JPEG, including
+zoom and pan. The second launch checks clipboard text and image pixels
+without trace. This exercises the GTK client separately from model inference.
+
+The [preview tests](../client/preview.test.mjs) cover active branches,
+session restrictions, response size and type, malformed UTF-8, invalid
+image containers, dimensions, cancellation and hash mismatches.
+The [renderer probe](../probe.js) checks image replacement, accessible
+names, hidden widgets, shortcut removal and release of old sources.
+The [Linux build](../README.md#build-from-source) uses `--module` for
+`openPng` and builds the [GdkPixbuf helper](../client/image.c) with
+`bash ci/image.sh`. The [archive check](../ci/archive.sh) verifies both
+executables. The GTK tests also require Pillow (`python3-pil` on Ubuntu).
+With the checked desktop build and `out/SHA256SUMS` in place, use
+`SCENARIO=preview bash ci/desktop.sh` to run just this scenario under Xvfb.
+The [desktop workflow](../.github/workflows/native.yml) lists the X11 tools.
 
 **Sharing, partial.** The [GTK check](../ci/sharing.sh) copies a branch
 link between two isolated accounts on a controlled server, verifies the
@@ -117,8 +140,8 @@ permissions. It compares saved bytes and opens the ZIP after restart.
 [Download tests](../client/downloads.test.mjs) exercise limits and malformed
 responses. The [upstream scenario](../ci/live-gtk.sh) includes trace and
 attachment checks against the pinned deployment. It still requires a
-successful hosted run. Independent administrator export, large files,
-previews and comparison with the upstream browser UI remain open.
+successful hosted run. Independent administrator export, large files and
+comparison with the upstream browser UI remain open.
 
 **Profile settings, partial.** The [GTK check](../ci/settings.sh) edits the
 [selected model, prompt and streaming mode](preferences.png). The service
@@ -191,7 +214,7 @@ each level. [buildSubtree][u2] by itself ends at the selected node.
 | History · [sidebar][u9], [list][u10] | Partial. The client reads pages by `p` and `hasMore`, displays the date range and time per row, filters titles and searches user and assistant text across branches. | Check the pinned deployment, date groups, stable navigation under server reordering and correct selection for identical titles. |
 | Thread management · [actions][u11], [detail][u12], [application settings][u13] | Partial. Rename via PATCH, delete one or all via DELETE. Keep read-only restrictions. | In a disposable account cancel both confirmations, rename a thread, reject a title over 100 characters, delete it and refresh. Check bulk removal separately. |
 | Branches · [picker][u14], [path selection][u1], [sibling insertion][u15] | Partial. Local leaf switching and insertion only. Server-backed forks may occur at a user or assistant message. | Open a link with `leafId`, change an interior branch, verify its descendants and both disabled ends. Switch back and confirm the original descendants. |
-| Composer drafts · [draft store][u16], [thread page][u1] | Partial. Text only. The upstream in-memory store keeps up to 20 drafts, including files, dashboard views and paper quotes. | Switch between threads with different unfinished attachments. Restore each once, clear it and return. Check oldest-draft eviction after 21 nonempty drafts. |
+| Composer drafts · [draft store][u16], [thread page][u1] | Partial. Text and selected files stay in memory per conversation. Dashboard views and paper quotes remain open. | Switch between threads with different unfinished attachments. Preview each local snapshot, remove one and check the others. Check oldest-draft eviction after 21 nonempty drafts. |
 | Home and incoming links · [home][u17], [link parameters][u18], [confirmation][u19] | Open. Handle model, prompt, attachment and MCP requests, plus the optional ML preset. | Open a text-prefill link, then a link with an untrusted attachment. Cancel the prompt and confirm no file was loaded or sent. Verify one-time handling after navigation. |
 | Sharing · [share dialog][u20], [create][u21], [recipient][u22] | Open. The server creates the public snapshot. Signed-in recipients can import it through `conversations/import-share`. | Share a disposable branch, copy the link, open as guest and as a signed-in recipient. Verify the selected branch and view-only fallback when import fails. |
 | Export · [share dialog][u20], [trace][u23], [account archive][u24] | Open. The share dialog offers a JSON trace and gated dataset push. The ZIP archive is a separately gated server endpoint. | Compare the saved JSON with a known trace. Test denied dataset access and a disposable authorized destination. Check ZIP availability separately without inferring a menu item. |
@@ -217,10 +240,10 @@ each level. [buildSubtree][u2] by itself ends at the selected node.
 | Initial response · [request][u41], [handler][u42], [events][u43] | Open. Decode a streamed JSON Lines response. Keep title, text, files, reasoning, tool updates, notices, routing and the final answer distinct. | Feed a response split inside UTF-8 and JSON tokens. Observe incremental text before completion and a final reply exactly once in both streaming modes. |
 | Stop and failed turns · [thread][u1], [stop][u44], [recovery actions][u28] | Open. Escape while loading or the stop control contacts the server. Resume is conditional. A transport abort alone cannot confirm a successful stop. | Stop mid-answer, reopen and verify the retained prefix. Simulate a failed turn, check retry and eligible resume, then ensure an old stop cannot truncate a newer turn. |
 | Reconnect · [replay][u45], [client reconnect][u46], [live watcher][u47], [activity feed][u48] | Open. A single-thread SSE subscription replays updates. A separate account-scoped feed tracks activity elsewhere. | Disconnect mid-reply, navigate to another chat, reconnect and return. Compare the final answer with a fresh load, with no duplicate suffix or stuck busy indicator. |
-| Attachments · [picker][u40], [paste and drop][u28], [types][u49], [URL fetch][u50] | Open. Text types include `text/*`, JSON, XML and CSV. Image defaults are JPEG and PNG for capable models. Device, drop, clipboard and URL inputs have distinct handling. | Add and remove each allowed type. Reject an unsupported image and an oversized file. Compare a 3,983-character paste with 3,984 characters when direct paste is off. |
+| Attachments · [picker][u40], [paste and drop][u28], [types][u49], [URL fetch][u50] | Partial. The native picker takes up to five local snapshots of 1 MiB each. PNG and JPEG uploads require a compatible model. Drop, clipboard and URL inputs remain open. | Add and remove each allowed type. Reject an unsupported image and an oversized file. Verify the selected contents after editing the source file. |
 | Voice · [recorder][u51], [transcription][u52] | Open. A configured service converts audio to text. Its MIME allowlist covers WebM, Ogg, WAV, FLAC, MPEG and MP4 audio, with a 25 MiB limit. | Deny microphone access, cancel a recording, then transcribe a short consenting sample. Verify editable text and no duplicate send on failure. |
 | Rich text · [renderer][u53], [parser][u54], [fallback][u55], [code][u56] | Open. Markdown, highlighted code, KaTeX with chemistry support and restricted multimedia HTML. | Open a response containing a table, fenced code, math and an incomplete block. Check safe readable fallback while streaming and exact code copy after completion. |
-| Media and navigation · [message][u32], [lightbox][u57], [scroll controls][u28], [file response][u58] | Open. Handle authorized, hash-addressed files, zoomed images and history navigation. | Open an image, dismiss with Escape, jump to a previous message and back to the bottom. A missing file must leave surrounding messages readable. |
+| Media and navigation · [message][u32], [lightbox][u57], [scroll controls][u28], [file response][u58] | Partial. **Files** previews draft snapshots and active-branch attachments. UTF-8 text is limited to 1 MiB. PNG and JPEG previews allow 8 MiB, 4,096 pixels per side and 8,388,608 pixels total. Inline media and transcript scroll controls remain open. | On the pinned deployment, open a saved image, check its orientation, zoom to 5×, pan and dismiss with Escape. Switch branches and check that a missing file leaves the chat readable. |
 | Accessibility and layout · [dialogs][u59], [mobile navigation][u60], [suggestions][u61], [status][u62] | Partial. The probe checks one entry name and widget identity. Focus, dialog isolation, option selection and spoken status still need native evidence. | Using only a keyboard and a screen reader, inspect names and disabled state, open and dismiss a dialog, and hear suggestion status. Repeat in a narrow window with no obscured input. |
 
 ## Optional tools and previews
@@ -263,6 +286,15 @@ separately from ordinary chat.
   parent or retry `id`, `is_retry` and optional `generationId`. File parts
   use the `files` field. The [server][u42] validates UUIDs
   and rejects decoded uploads over 10 MiB. Fixture IDs cannot be used on the wire.
+* [Saved attachments][u58] use `GET /conversation/{id}/output/{sha256}`
+  on the connected deployment. A bearer session cannot use this route.
+  Preview checks the returned MIME type against the message. Identical
+  text can be stored under its first MIME type. The viewer permits a
+  mismatch only within `text/plain`, `text/markdown`, `text/csv`, `text/xml`,
+  `application/json`, `application/csv` and `application/xml`, with UTF-8
+  validation and a matching hash. The [uploader][u99] hashes the
+  decoded `File.text()` value even for binary data. Matching that identifier
+  cannot establish that every image byte is unchanged.
 * Initial responses use `application/jsonl`. [Reattachment][u45]
   uses `text/event-stream`, a message or generation identifier and a sequence
   cursor. Keep it separate from the cross-conversation activity feed.
@@ -368,3 +400,4 @@ separately from ordinary chat.
 [u96]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/routes/slack/installed/%2Bpage.svelte
 [u97]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/routes/slack/view/%5Bid%5D/%2Bserver.ts
 [u98]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/APIClient.ts
+[u99]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/server/files/uploadFile.ts

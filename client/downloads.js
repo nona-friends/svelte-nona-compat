@@ -1,7 +1,14 @@
+import { previewLimit } from './preview.js'
+
 const { Buffer } = process.getBuiltinModule('node:buffer')
 const MiB = 1024 * 1024
 const fileLimit = 16 * MiB
 const archiveLimit = 64 * MiB
+// The server returns one GridFS match for a hash, so identical uploads can
+// share a MIME type. Only plain-text previews allow these aliases. The
+// preview then checks UTF-8 and the upstream hash before displaying text.
+const textTypes = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/xml',
+  'application/json', 'application/csv', 'application/xml'])
 
 function reject(message = 'Invalid Chat UI download.') {
   const error = new Error(message)
@@ -15,7 +22,7 @@ function checkSize(size, limit) {
 
 // All three pinned routes return attachments. Never take a local pathname
 // from Content-Disposition, and never save a login page or a partial range.
-async function readBytes(response, accept, limit, signal) {
+async function readBytes(response, accept, limit, signal, preview) {
   if (!response.body) reject()
   const reader = response.body.getReader()
   try {
@@ -25,7 +32,8 @@ async function readBytes(response, accept, limit, signal) {
     if (response.status !== 200 || headers.get('content-range') !== null ||
         (encoding && encoding.toLowerCase() !== 'identity') ||
         !/^attachment(?:\s*;|$)/i.test(headers.get('content-disposition') || '') ||
-        (accept !== '*/*' && type !== accept)) reject()
+        (accept !== '*/*' && type !== accept &&
+          !(preview && textTypes.has(accept) && textTypes.has(type)))) reject()
     const size = headers.get('content-length')
     if (size !== null && !/^\d+$/.test(size)) reject()
     const expected = size === null ? undefined : Number(size)
@@ -123,16 +131,23 @@ function verifyArchive(bytes) {
 }
 
 export function downloadsApi(request, objectId, shareId, bearer) {
-  async function download(path, accept, limit, signal) {
+  async function download(path, accept, limit, signal, preview = false) {
     try {
       const response = await request(path, signal, { download: accept })
-      return await readBytes(response, accept, limit, signal)
+      return await readBytes(response, accept, limit, signal, preview)
     } catch (error) {
       if (signal?.aborted) throw signal.reason
       if (error?.code === 'CHAT_DOWNLOAD' || Number.isInteger(error?.status)) throw error
       // Transport errors can include the URL. Never expose it to the UI.
       reject('Could not complete the download.')
     }
+  }
+
+  function saved(id, value, accept, limit, signal, preview = false) {
+    if (typeof id !== 'string' || !(objectId.test(id) || shareId.test(id)) ||
+        typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) reject('Invalid saved attachment.')
+    if (bearer) reject('A Chat UI session is required to download this attachment.')
+    return download('/conversation/' + id + '/output/' + value, accept, limit, signal, preview)
   }
 
   return {
@@ -151,8 +166,7 @@ export function downloadsApi(request, objectId, shareId, bearer) {
     },
     async downloadAttachment(id, file, signal) {
       if (signal?.aborted) throw signal.reason
-      if (typeof id !== 'string' || !(objectId.test(id) || shareId.test(id)) ||
-          typeof file?.value !== 'string') reject('Invalid saved attachment.')
+      if (typeof file?.value !== 'string') reject('Invalid saved attachment.')
       const value = file.value
       if (file.type === 'base64') {
         if (value.length % 4 || value.length > Math.ceil(fileLimit / 3) * 4) reject('Invalid saved attachment.')
@@ -163,9 +177,14 @@ export function downloadsApi(request, objectId, shareId, bearer) {
       }
       // uploadFile.ts hashes file.text(), not the raw bytes of binary
       // uploads. The hash identifies the GridFS object under this chat.
-      if (file.type !== 'hash' || !/^[a-f0-9]{64}$/.test(value)) reject('Invalid saved attachment.')
-      if (bearer) reject('A Chat UI session is required to download this attachment.')
-      return download('/conversation/' + id + '/output/' + value, '*/*', fileLimit, signal)
+      if (file.type !== 'hash') reject('Invalid saved attachment.')
+      return saved(id, value, '*/*', fileLimit, signal)
+    },
+    async previewBytes(id, hash, mime, signal) {
+      if (signal?.aborted) throw signal.reason
+      // Only the pinned MIME allowlist can supply an Accept header. Read
+      // under the smaller preview limit, even on a chunked response.
+      return saved(id, hash, mime, previewLimit(mime), signal, true)
     }
   }
 }

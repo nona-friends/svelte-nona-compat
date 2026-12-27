@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { upstreamRead } from "./upstream-read.mjs";
 
 const revision = "d5bc26d235f2f4c887d401201557d997830e82cf";
 const remote = "https://raw.githubusercontent.com/huggingface/chat-ui/" + revision + "/";
@@ -29,9 +30,7 @@ for (const [path, hash] of Object.entries(pins)) {
         if (error.code !== "ENOENT") throw error;
     }
     if (cached && digest(cached) === hash) continue;
-    const response = await fetch(remote + path, { signal: AbortSignal.timeout(30000) });
-    if (!response.ok) throw new Error("Chat UI " + path + " HTTP " + response.status);
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = await upstreamRead(remote + path);
     if (digest(bytes) !== hash) throw new Error("Chat UI SHA-256 mismatch for " + path);
     await mkdir(new URL(".", file), { recursive: true });
     await writeFile(file, bytes);

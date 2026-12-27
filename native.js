@@ -22,6 +22,6 @@ mount(process.getBuiltinModule('nona:gui'), demo ? Demo : Live, {
   title: demo ? 'Chat UI | Conversation branches' : 'Chat UI  /  Nona',
   width: 940, height: demo ? 510 : 740,
   minWidth: 820, minHeight: demo ? 490 : 640,
-  props: ({ chooseFile, chooseFolder }) => ({ endpoint, credentials, testSession: trace, chooseFile, chooseFolder }),
+  props: ({ chooseFile, chooseFolder, addShortcut }) => ({ endpoint, credentials, testSession: trace, chooseFile, chooseFolder, addShortcut }),
   trace
 })

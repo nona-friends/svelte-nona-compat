@@ -6,7 +6,7 @@ export function mount(gui, Component, options = {}) {
   const { props = {}, ...windowOptions } = options
   const host = scene(gui, windowOptions)
   const componentProps = typeof props === 'function'
-    ? props({ chooseFile: host.chooseFile, chooseFolder: host.chooseFolder }) : props
+    ? props({ chooseFile: host.chooseFile, chooseFolder: host.chooseFolder, addShortcut: host.addShortcut }) : props
   let pending = false
   let active = false
   function invalidate() {

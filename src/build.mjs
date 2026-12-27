@@ -19,7 +19,8 @@ function template(html) {
         props.type = a.value[0].data
         continue
       }
-      if (a.type !== 'Attribute' || !['class', 'value', 'disabled', 'aria-label', 'readonly', 'hidden'].includes(a.name)) {
+      const image = node.name === 'img' && ['src', 'alt', 'width', 'height', 'fit'].includes(a.name)
+      if (a.type !== 'Attribute' || (!image && !['class', 'value', 'disabled', 'aria-label', 'readonly', 'hidden'].includes(a.name))) {
         throw new Error('Unsupported attribute ' + a.name)
       }
       // The compiler emits readonly="" for a static boolean attribute.
@@ -51,10 +52,11 @@ function lowerTemplates(code) {
   return code
 }
 
-export async function bundle(entry, outfile, alias = {}) {
+export async function bundle(entry, outfile, alias = {}, { nativeModule = false } = {}) {
   return build({
     entryPoints: [entry], outfile, alias, bundle: true, target: 'es2022',
-    format: 'iife', platform: 'neutral', conditions: ['production'], metafile: true,
+    format: nativeModule ? 'esm' : 'iife', external: nativeModule ? ['nona:ffi'] : [],
+    platform: 'neutral', conditions: ['production'], metafile: true,
     mainFields: ['module', 'main'], resolveExtensions: ['.svelte', '.js', '.ts'],
     define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{

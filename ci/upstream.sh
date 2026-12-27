@@ -8,6 +8,7 @@ test "$(git -C out/chat-ui rev-parse HEAD)" = "$revision"
 echo "Chat UI $revision"
 (cd out && sha256sum -c client-linux-x64.tar.gz.sha256 && tar xzf client-linux-x64.tar.gz && sha256sum -c SHA256SUMS)
 test -x out/native
+test -x out/chat-image
 export HOST=127.0.0.1 PORT=5199 PUBLIC_ORIGIN=http://127.0.0.1:5199
 export PUBLIC_APP_ASSETS=chatui PUBLIC_APP_NAME=ChatUI LOG_LEVEL=warn
 export MONGODB_URL=mongodb://127.0.0.1:8790 MONGODB_DB_NAME=nona_chat_ci MONGODB_DIRECT_CONNECTION=true

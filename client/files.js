@@ -11,8 +11,12 @@ function attachmentName(file, index) {
   return plain && new TextEncoder().encode(name).length <= 200 ? name : 'attachment-' + index + '.bin'
 }
 
-export function choices(conversation, messages) {
-  const list = []
+export function choices(conversation, messages, drafts = []) {
+  const list = drafts.map((file, draft) => ({
+    name: attachmentName(file, draft + 1), kind: 'file', file, draft,
+    label: caption(file.name), detail: 'Draft · ' + caption(file.mime) + ' · ' +
+      (file.type === 'base64' ? 'Local snapshot' : 'Reused attachment')
+  }))
   if (conversation && !conversation.shared && /^[\da-f]{24}$/i.test(conversation.id)) {
     list.push({ name: conversation.id + '.json', kind: 'trace', label: 'Conversation JSON',
       detail: 'Full server trace with all branches, tool results and file metadata. Up to 16 MiB.' })
@@ -29,6 +33,14 @@ export function choices(conversation, messages) {
   list.push({ name: 'export.zip', kind: 'archive', label: 'Account ZIP',
     detail: 'Administrator export. Requires server permission. Limited to once per hour and 64 MiB.' })
   return list
+}
+
+// A background turn can add, remove or reorder attachments. Never apply
+// a previous filename or an in-flight action to the next item at that index.
+export function matchChoice(list, previous) {
+  return list.findIndex(item => item.kind === previous?.kind && item.draft === previous.draft &&
+    (!previous.file || (item.file?.type === previous.file.type && item.file?.value === previous.file.value &&
+      item.file?.mime === previous.file.mime && item.file?.name === previous.file.name)))
 }
 
 export function downloadWriter(folder, filename, item) {

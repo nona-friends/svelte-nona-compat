@@ -172,6 +172,12 @@ press_at 858 197
 sleep .2
 save_download_as note.txt "$dir/downloads"
 scrot -o "$dir/downloads.png"
+press_at 98 425
+log=$dir
+wait_for_text 'Colors: red, green and blue.'
+cmp "$dir/copied.txt" "$dir/note.txt"
+scrot -o "$dir/attachment-preview.png"
+echo 'PASS full Chat UI attachment preview from GridFS after GTK restart'
 close_client
 # Read only the generation and event fields needed to verify this turn.
 # Use the pinned server's own MongoDB driver in its checkout.

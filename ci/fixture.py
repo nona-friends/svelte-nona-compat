@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import mcp_fixture
+from preview import PreviewSession
 import re
 import sys
 import threading
@@ -48,6 +49,8 @@ def defaults():
 download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
 history_account = 'history=' + nonce
 search_account = 'search=' + nonce
+preview_account = 'preview=' + nonce
+preview_session = None
 models_account = 'models=' + nonce
 replay_account = 'replay=' + nonce
 share_accounts = {role: 'share_' + role + '=' + nonce for role in ['owner', 'reader']}
@@ -254,7 +257,7 @@ def archive():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        if (tmp / 'start-account').exists():
+        if (tmp / 'start-account').exists() or getattr(self, 'headers', {}).get('Cookie') == preview_account:
             return
         print(self.command, self.path, fmt % args)
 
@@ -479,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
         finish(8, message['content'] + ' · 🐝 onward · saved')
 
     def do_GET(self):
-        global session_opened, settling
+        global session_opened, settling, preview_session
         if (tmp / 'start-account').exists():
             return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         path = self.path
@@ -491,6 +494,13 @@ class Handler(BaseHTTPRequestHandler):
                                              enableAssistants=False, transcriptionEnabled=False,
                                              taskModelId=None, mlAssistantModels=[], slackMcpSync=None,
                                              traceDatasetPush=False)))
+        start_preview = tmp / 'start-preview'
+        if not cookie and path == listing + '?p=0' and start_preview.exists():
+            start_preview.unlink()
+            preview_session = PreviewSession(tmp, prefix, nonce, defaults())
+            return preview_session.get(self, preview_account)
+        if cookie == preview_account and preview_session is not None:
+            return preview_session.get(self)
         if not cookie and path == listing + '?p=0' and start_search.exists():
             start_search.unlink()
             return self.search_get(listing, True)

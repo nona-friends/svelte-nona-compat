@@ -1,7 +1,9 @@
+import { retainImage } from './image-source.js'
+
 const roles = {
   div: 'column', column: 'column', row: 'row', section: 'row',
   table: 'column', tbody: 'column', tr: 'row', td: 'text', textarea: 'textview',
-  button: 'button', input: 'entry', p: 'text', text: 'text', span: 'text', '#text': 'text'
+  button: 'button', input: 'entry', img: 'image', p: 'text', text: 'text', span: 'text', '#text': 'text'
 }
 
 function label(node) {
@@ -10,8 +12,23 @@ function label(node) {
   return node.children.map(label).join('')
 }
 
+function imageSize(value) {
+  if (value == null || value === 'fill') return 'fill'
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value)
+  if (!Number.isInteger(value) || value < 1 || value > 1048576) {
+    throw new RangeError('Expected a positive image dimension or fill')
+  }
+  return value
+}
+
 function properties(node, kind) {
   const p = node.props
+  if (kind === 'image') {
+    return {
+      src: p.src, role: 'img', accessibleName: p.alt ?? p['aria-label'] ?? '',
+      width: imageSize(p.width), height: imageSize(p.height), imageFit: p.fit ?? 'contain'
+    }
+  }
   if (kind === 'entry' || kind === 'password' || kind === 'textview') {
     const field = { text: p.value ?? '', accessibleName: p['aria-label'] ?? '',
       width: 'fill', height: 40, enabled: !(node.disabled || p.disabled) }
@@ -73,11 +90,24 @@ export function scene(gui, options) {
     if (kind === 'column' || kind === 'row') {
       for (const child of node.children) {
         if (child.props.hidden || child.type === '#anchor' || (child.type === '#text' && !child.text.trim())) continue
+        if (child.type === 'img' && (child.props.src == null || child.props.src === '')) continue
         children.push(sync(child, seen))
       }
     }
 
-    if (!node.widget) {
+    if (kind === 'image' && props.src !== node.previous?.src) {
+      const image = retainImage(props.src)
+      try {
+        const nativeProps = { ...props, src: image.path }
+        if (node.widget) node.widget.update(nativeProps)
+        else node.widget = new gui.Element(kind, nativeProps, children)
+      } catch (error) {
+        image.release()
+        throw error
+      }
+      if (node.off) node.off()
+      node.off = image.release
+    } else if (!node.widget) {
       const widget = new gui.Element(kind, props, children)
       node.widget = widget
       if (kind === 'button') node.off = widget.on('activate', () => {
@@ -124,12 +154,12 @@ export function scene(gui, options) {
     console.log('VIEW ' + live.filter(n => n.kind !== 'password' && n.previous.text).map(n => line(n.previous.text)).join('|'))
     for (const n of live) {
       const field = n.kind === 'entry' || n.kind === 'password' || (n.kind === 'textview' && n.previous.editable)
-      if (n.kind !== 'button' && !field && n.kind !== 'textview') continue
+      if (n.kind !== 'button' && !field && n.kind !== 'textview' && n.kind !== 'image') continue
       const b = n.widget.bounds
       console.log('CONTROL ' + Math.round(b.x + b.width / 2) + ' ' +
         Math.round(b.y + b.height / 2) + ' ' +
         (n.kind === 'button' ? 'button ' + line(n.previous.text) :
-          (field ? 'entry ' : 'textview ') + line(n.previous.accessibleName)))
+          (field ? 'entry ' : n.kind + ' ') + line(n.previous.accessibleName)))
     }
   }
 
@@ -196,5 +226,13 @@ export function scene(gui, options) {
     if (!opened || closed) throw new Error('Folder selection requires an open window')
     return win.chooseFolder(options)
   }
-  return { root, commit, open, chooseFile, chooseFolder }
+  // A component's first $effect may run before open(). Nona installs those
+  // shortcuts when opening the window and returns a synchronous cleanup.
+  function addShortcut(keyval, modifiers, callback) {
+    if (closed || typeof callback !== 'function') throw new TypeError('Invalid shortcut')
+    return win.addShortcut(keyval, modifiers, event => {
+      if (opened && !closed) dispatch(() => callback(event))
+    })
+  }
+  return { root, commit, open, chooseFile, chooseFolder, addShortcut }
 }
