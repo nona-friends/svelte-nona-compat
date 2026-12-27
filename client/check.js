@@ -1,0 +1,36 @@
+export function check({ click, input, expect, missing }) {
+    expect("A weekend in Lisbon");
+    expect("morning ferry");
+    click("Next");
+    expect("tile museum");
+    missing("morning ferry");
+    input("  Walk to the market.  ");
+    click("Team lunch");
+    expect("Lunch for eight");
+    expect("chickpea stew");
+    missing("Walk to the market.");
+    input("Roast squash with sage.");
+    click("Lisbon trip");
+    expect("tile museum");
+    click("Save as branch");
+    expect("Assistant: Walk to the market.");
+    expect("4 / 4");
+    click("Previous");
+    expect("picnic");
+    click("Team lunch");
+    click("Save as branch");
+    expect("Assistant: Roast squash with sage.");
+    expect("3 / 3");
+    click("Previous");
+    expect("spinach lasagna");
+    click("Next");
+    expect("Roast squash with sage.");
+    click("Lisbon trip");
+    expect("picnic");
+    click("Next");
+    expect("Walk to the market.");
+    click("Copy reply");
+    expect("19 / 72 characters");
+    click("Clear draft");
+    expect("0 / 72 characters");
+}

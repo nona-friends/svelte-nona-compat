@@ -1,0 +1,59 @@
+name: Native GTK client
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.9.0
+      - name: Build and test the client
+        run: |
+          npm ci
+          npm run prepare:client
+          npm test
+          test -s out/client.js
+      - uses: actions/checkout@v4
+        with:
+          repository: nona-friends/nona
+          ref: 3a785121c27273241c9b92d2efe42c8dbde96958
+          path: out/nona
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            scripts
+      - name: Compile the Linux executable
+        run: |
+          mkdir -p out/receipts
+          bash ci/native.sh 2>&1 | tee out/receipts/build.log
+      - name: Exercise the GTK window through X11
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-dejavu-core xvfb xauth openbox xdotool dbus-x11 scrot
+          bash ci/desktop.sh 2>&1 | tee out/receipts/desktop.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-evidence
+          path: out/receipts/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: client-linux-x64
+          path: out/client-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 7

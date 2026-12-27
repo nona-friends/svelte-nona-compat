@@ -1,0 +1,34 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+
+const revision = "d5bc26d235f2f4c887d401201557d997830e82cf";
+const remote = "https://raw.githubusercontent.com/huggingface/chat-ui/" + revision + "/";
+const pins = {
+    "LICENSE": "79a690466d619ec16e3b05dea75fc591c3f4b767394ffc24389927cf38717f65",
+    "src/lib/components/chat/Alternatives.svelte": "675dd7ea058ec71b98fb8d65a9f879f0d938f311b4f19ee3f5a8f5d671ebffed",
+    "src/lib/stores/composerDrafts.ts": "9e07843268aac547ea5c6a594bbab82d4f3336dbcab3f8e617efe03b777b6897",
+    "src/lib/utils/tree/addSibling.ts": "8a4082a14f9908ff78ccc778b1b261b873f6eaf738cca071e3626d90ee4b6ec6",
+    "src/lib/utils/tree/buildSubtree.ts": "c409d30cc37adb89047811abd1f3cb5a55d94fd1aba250b2d982f5a9b0f3ff18",
+};
+
+function digest(bytes) {
+    return createHash("sha256").update(bytes).digest("hex");
+}
+
+for (const [path, hash] of Object.entries(pins)) {
+    const file = new URL("./upstream/" + path, import.meta.url);
+    let cached;
+    try {
+        cached = await readFile(file);
+    } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+    }
+    if (cached && digest(cached) === hash) continue;
+    const response = await fetch(remote + path, { signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error("Chat UI " + path + " HTTP " + response.status);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (digest(bytes) !== hash) throw new Error("Chat UI SHA-256 mismatch for " + path);
+    await mkdir(new URL(".", file), { recursive: true });
+    await writeFile(file, bytes);
+}
+console.log("Verified huggingface/chat-ui " + revision + " (" + Object.keys(pins).length + " files)");

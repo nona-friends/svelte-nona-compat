@@ -1,0 +1,24 @@
+{
+  "name": "svelte-nona-compat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./build": "./src/build.mjs"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "prepare:client": "node client/fetch.mjs",
+    "build": "node build.mjs",
+    "test": "npm run build && node out/probe.js"
+  },
+  "dependencies": {
+    "acorn": "8.19.2",
+    "esbuild": "0.25.10",
+    "svelte": "5.53.7"
+  }
+}
