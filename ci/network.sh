@@ -28,13 +28,66 @@ touch "$tmp/stream-visible"
 expect 'Reply received'
 expect "Café 🐝 from $nonce"
 capture reply
+input 'Fail here' 'Message'
+click 'Send message'
+expect 'Chat UI HTTP 503'
+expect 'Refresh before retrying'
+expect "Café 🐝 from $nonce"
+click 'Refresh'
+expect 'Conversation loaded'
+expect 'Fail here'
 input 'Pause here' 'Message'
 click 'Send message'
 expect 'Halfway'
 click 'Cancel'
 expect 'Stop acknowledged'
 grep -Fq 'PASS stop signal' "$log/fixture.log"
+grep -Fq 'PASS stop settled after refresh' "$log/fixture.log"
 grep -Fq 'PASS multipart and persisted turn' "$log/fixture.log"
+input 'Travel notes' 'Conversation title'
+click 'Rename'
+expect 'Conversation renamed'
+click 'Refresh'
+expect 'Travel notes'
+input 'nowhere' 'Conversation title'
+click 'Find title'
+expect 'No matching conversations'
+input 'NOTES' 'Conversation title'
+click 'Find title'
+expect 'Matching conversations · 3'
+click 'Older chat'
+expect 'Older notes'
+click 'Older chat'
+expect 'Travel notes'
+expect 'Pause here'
+click 'Retry reply'
+expect 'Reply received'
+expect "Second reply $nonce"
+expect 'Pause here'
+click 'Previous'
+expect "Café 🐝 from $nonce"
+click 'Prior turn'
+expect 'Edit turn'
+click 'Edit turn'
+expect 'Send as branch'
+click 'Cancel edit'
+expect 'Pause here'
+click 'Edit turn'
+input 'Edited question' 'Message'
+click 'Send as branch'
+expect 'Reply received'
+expect "Branch reply $nonce"
+expect 'Pause here'
+capture edited
+click 'Previous'
+expect "Second reply $nonce"
+click 'Later turn'
+expect 'Retry reply'
+click 'Previous'
+expect "Café 🐝 from $nonce"
+grep -Fq 'PASS rename' "$log/fixture.log"
+grep -Fq 'PASS retry selected assistant' "$log/fixture.log"
+grep -Fq 'PASS edit selected user' "$log/fixture.log"
 close_app
 
 # The fixture now refuses an anonymous login. Open the production client
@@ -42,11 +95,17 @@ close_app
 source ci/window.sh
 unset NONA_CHAT_TOKEN
 export NONA_CHAT_COOKIE="guest=$nonce"
+touch "$tmp/restart"
 open_client "$base" "$log/restarted.log"
 wait_for_text 'Coastal path'
 press_at 216 129
 wait_for_text 'Yesterday at the lighthouse'
 press_at 216 129
+wait_for_text "Branch reply $nonce"
+press_at 98 579
+wait_for_text "Second reply $nonce"
+press_at 484 535
+press_at 98 579
 wait_for_text "Café 🐝 from $nonce"
 capture history
 grep -Fq 'PASS supplied session on restart' "$log/fixture.log"

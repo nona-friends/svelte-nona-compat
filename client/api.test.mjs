@@ -9,6 +9,8 @@ const root = '01d72154-57fe-49f4-b593-c99e385a73cc'
 const generationId = '157c57df-2569-4931-b8ed-6bf0a0a96b11'
 const model = 'org/test'
 const timestamp = '2026-12-27T01:02:03.000Z'
+const other = 'a'.repeat(24)
+const oldest = 'b'.repeat(24)
 const initial = {
   id: chatId, title: 'New Chat', model, rootMessageId: root,
   messages: [{ id: root, from: 'system', content: '', ancestors: [], children: [] }]
@@ -31,6 +33,22 @@ const list = {
     'conversations.0.updatedAt': ['Date']
   }, v: 1 }
 }
+const pages = [
+  [{ id: chatId, title: 'Café [notes]' }, { id: other, title: 'Unrelated' }],
+  [{ id: chatId, title: 'Café [notes]' }, { id: oldest, title: 'Café [notes]' }]
+]
+const abortSearch = new AbortController()
+const generated = structuredClone(initial)
+function append(parent, from, content) {
+  const id = crypto.randomUUID()
+  generated.messages.push({ id, from, content, ancestors: [...parent.ancestors, parent.id], children: [] })
+  parent.children.push(id)
+  return generated.messages.at(-1)
+}
+const question = append(generated.messages[0], 'user', 'Earlier question')
+const answer = append(question, 'assistant', 'Earlier answer')
+// Neither retry target is the last message, and they have different parents.
+append(answer, 'user', 'Original follow-up')
 
 let origin
 let failure
@@ -50,6 +68,19 @@ async function serve(req, res) {
     return json(list)
   }
   const route = req.method + ' ' + req.url
+  if (/^GET \/chat\/api\/v2\/conversations\?p=[01]$/.test(route) &&
+      (req.headers.authorization || ['session=search', 'session=cancel', 'session=repeat'].includes(req.headers.cookie))) {
+    if (req.headers.authorization) assert.equal(req.headers.authorization, 'Bearer test-token')
+    const page = Number(route.at(-1))
+    if (req.headers.cookie === 'session=cancel' && page === 1) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.write('{"json":')
+      abortSearch.abort()
+      return
+    }
+    if (req.headers.cookie === 'session=repeat') return json(list)
+    return json({ json: { conversations: pages[page], hasMore: page === 0 } })
+  }
   if (route === 'GET /chat/api/v2/conversations?p=0') {
     assert.equal(req.headers.cookie, 'session=initial')
     res.setHeader('Set-Cookie', [
@@ -93,6 +124,7 @@ async function serve(req, res) {
     return res.end()
   }
   if (route === 'GET /chat/api/v2/conversations/' + chatId) {
+    if (req.headers.cookie === 'session=created') return json({ json: generated })
     assert.equal(req.headers.cookie, 'session=updated')
     return json({ json: detail, meta: { values: { updatedAt: ['Date'] }, v: 1 } })
   }
@@ -107,6 +139,25 @@ async function serve(req, res) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const body = Buffer.concat(chunks)
+  if (route === 'PATCH /chat/api/v2/conversations/' + chatId) {
+    assert.equal(req.headers.cookie, 'session=updated')
+    assert.equal(req.headers['content-type'], 'application/json')
+    const payload = JSON.parse(body.toString())
+    const title = payload.title
+    assert.deepEqual(payload, { title: title.trim() })
+    assert.ok(title.length > 0 && title.length <= 100)
+    if (title === 'Denied') {
+      res.writeHead(403)
+      return res.end('private details')
+    }
+    if (title === 'Rejected') return json({ json: { success: false } })
+    detail = { ...detail, title: title.replace(/<\/?think>/gi, '').trim() }
+    if (title === 'Empty' || title === 'No content') {
+      res.writeHead(title === 'Empty' ? 200 : 204)
+      return res.end()
+    }
+    return json({ json: { success: true } })
+  }
   if (route === 'POST /chat/conversation') {
     assert.equal(req.headers.cookie, undefined)
     assert.deepEqual(JSON.parse(body.toString()), { model })
@@ -122,6 +173,23 @@ async function serve(req, res) {
   assert.equal(route, 'POST /chat/conversation/' + chatId)
   const form = await new Response(body, { headers: { 'Content-Type': req.headers['content-type'] } }).formData()
   const data = JSON.parse(form.get('data'))
+  if (data.is_retry === true) {
+    assert.match(data.generationId, /^[a-f0-9-]{36}$/)
+    assert.equal(data.is_continue, false)
+    if (data.id === question.id) {
+      assert.equal(data.inputs, 'Edited question')
+      const edited = append(generated.messages[0], 'user', data.inputs)
+      append(edited, 'assistant', 'Edited answer')
+    } else {
+      assert.equal(data.id, answer.id)
+      assert.equal(Object.hasOwn(data, 'inputs'), false)
+      append(question, 'assistant', 'New answer')
+    }
+    const text = generated.messages.at(-1).content
+    res.writeHead(200, { 'Content-Type': 'application/jsonl' })
+    res.write(JSON.stringify({ type: 'stream', token: text }) + '\n')
+    return res.end(JSON.stringify({ type: 'finalAnswer', text, interrupted: false }) + '\n')
+  }
   assert.equal(data.id, root)
   assert.equal(data.is_retry, false)
   assert.match(data.generationId, /^[a-f0-9-]{36}$/)
@@ -204,10 +272,37 @@ try {
   await assert.rejects(api.list(7), /Invalid Chat UI response/)
   await assert.rejects(api.list(8), /Invalid Chat UI response/)
   await assert.rejects(api.list(9), /too large/)
+  const search = createClient(base, { cookie: 'session=search' })
+  const matches = await search.search('  CAFÉ [nOT  ')
+  assert.deepEqual(matches, { conversations: [pages[0][0], pages[1][1]], hasMore: false })
+  assert.deepEqual((await search.search('.*')).conversations, [])
+  assert.deepEqual(await search.search(' '), { conversations: pages[0], hasMore: true })
+  const repeat = createClient(base, { cookie: 'session=repeat' })
+  await assert.rejects(repeat.search('nothing'), /pagination did not advance/)
+  const cancel = createClient(base, { cookie: 'session=cancel' })
+  await assert.rejects(cancel.search('Café', abortSearch.signal), { name: 'AbortError' })
+  for (const title of ['Café <ThInK>ideas</think>', 'Empty', 'No content', 'ü'.repeat(100)]) {
+    const saved = await api.rename(chatId, '   ' + title + '  ')
+    assert.equal(saved, title.startsWith('Café') ? 'Café ideas' : title)
+    assert.equal((await api.get(chatId)).title, saved)
+  }
+  await assert.rejects(api.rename(chatId, 'Denied'), { status: 403, message: 'Chat UI HTTP 403' })
+  await assert.rejects(api.rename(chatId, 'Rejected'), /Invalid Chat UI response/)
+  assert.equal((await api.get(chatId)).title, 'ü'.repeat(100))
   const token = createClient(base, { token: 'test-token' })
   assert.equal((await token.models())[0].id, model)
+  assert.deepEqual((await token.search('unrel')).conversations, [pages[0][1]])
   const before = calls
   await assert.rejects(token.create(model), /session/)
+  await assert.rejects(token.rename(chatId, 'Not allowed'), /session/)
+  await assert.rejects(token.send(chatId, { id: answer.id, is_retry: true }), /session/)
+  await assert.rejects(api.rename('shareId', 'Not owned'), /ID/)
+  await assert.rejects(api.rename(chatId, '  '), /title/)
+  await assert.rejects(api.rename(chatId, '<think></think>'), /title/)
+  await assert.rejects(api.rename(chatId, '🐝'.repeat(51)), /title/)
+  await assert.rejects(api.send(chatId, { is_retry: true, inputs: 'Missing target' }), /parent ID/)
+  await assert.rejects(api.send(chatId, { is_retry: true, id: question.id, inputs: '   ' }), /prompt/)
+  await assert.rejects(api.send(chatId, { is_retry: 'false', inputs: 'bad flag' }), /retry flag/)
   await assert.rejects(api.list(-1), /page/)
   await assert.rejects(api.get('../admin'), /ID/)
   await assert.rejects(api.send(chatId, { id: 'bad', inputs: 'invalid parent' }), /parent ID/)
@@ -228,6 +323,16 @@ try {
   assert.deepEqual(result, { text: 'Café 🐝', interrupted: false })
   assert.equal(events[0].token, 'Café 🐝')
   assert.deepEqual(events.map(e => e.type), ['stream', 'finalAnswer', 'status'])
+  const edit = await guest.send(chatId, { id: question.id, is_retry: true, inputs: 'Edited question' })
+  assert.equal(edit.text, 'Edited answer')
+  const edited = await guest.get(chatId)
+  assert.deepEqual(messagePath(edited).slice(1).map(m => m.content), ['Edited question', 'Edited answer'])
+  const retry = await guest.send(chatId, { id: answer.id, is_retry: true })
+  assert.equal(retry.text, 'New answer')
+  const refreshed = await guest.get(chatId)
+  assert.deepEqual(messagePath(refreshed).slice(1).map(m => m.content), ['Earlier question', 'New answer'])
+  assert.equal(messagePath(refreshed, answer.id).at(-1).content, 'Original follow-up')
+  assert.equal(messagePath(refreshed, edited.messages.at(-1).id).at(-1).content, 'Edited answer')
   await assert.rejects(guest.send(chatId, { id: root, inputs: 'short' }), /Incomplete/)
   await assert.rejects(guest.send(chatId, { id: root, inputs: 'error' }),
     { status: 402, message: 'Chat UI HTTP 402' })
@@ -252,4 +357,4 @@ try {
   server.close()
   if (failure) throw failure
 }
-console.log('PASS Chat UI history, sessions, branches, generation and stop')
+console.log('PASS Chat UI history, title search, rename, sessions, branch generation and stop')

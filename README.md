@@ -2,17 +2,19 @@
 
 This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
-Connect to a Chat UI deployment, browse conversations, navigate alternatives,
-select a model for a new chat and send a message. The [compatibility matrix](docs/compatibility.md)
+Connect to a Chat UI deployment, find and rename conversations, edit a question,
+retry an answer, switch branches or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, uploads, tools and model configuration.
 
-![The GTK client after a streamed reply from a test server](docs/live.png)
+![The GTK client after editing a question and receiving a new branch](docs/edited.png)
 
 The [network check](ci/network.sh) passed on Ubuntu 24.04 in WSL 1 with GTK
 4.14.5 and Nona 0.38.0. A separate [test service](ci/fixture.py) checks the
 session cookie, model, parent and stop point. It waits for GTK to show the
-first token before finishing the reply. The test reopens the saved server
-conversation after restarting the executable. The service uses synthetic
+first token before finishing the reply. It checks HTTP 503 recovery, a
+rename and both forms of branch creation. After a restart it reads the new
+branch, the retry and the original reply from the native text view.
+The service uses synthetic
 data. Actual model inference and the upstream deployment need separate verification.
 
 ## Earlier offline check

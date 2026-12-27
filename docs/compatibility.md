@@ -11,7 +11,11 @@ new chats, multipart sends, incremental JSONL replies and a separate stop reques
 The [GTK network scenario](../ci/network.sh) uses an isolated [HTTP service](../ci/fixture.py)
 with synthetic replies and server-side history retained across client restarts.
 On the second launch the server requires the original session cookie. The test
-copies the answer out of the actual text view with trace disabled.
+copies the original reply, its retry and the branch created from an edited
+question out of the actual text view with trace disabled. It also exercises
+rename, case-insensitive title search, empty results, draft restoration
+and HTTP 503 recovery. Search filters titles locally across history pages.
+Message body search remains open.
 The [API tests](../client/api.test.mjs) also check error handling and malformed
 branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user

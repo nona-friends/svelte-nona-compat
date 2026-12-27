@@ -14,6 +14,15 @@ The address is a Chat UI application URL, separate from its model provider URL.
 4. **Cancel** interrupts a request. During generation the client also asks
    the server to stop. Acknowledgement can precede final persistence. Refresh
    to see the saved result. Closing the window only disconnects the client.
+5. Enter part of a title above the transcript and select **Find title**.
+   Search checks the pages of conversation titles on this device.
+   **All chats** resets the filter. Enter a new title and choose **Rename**
+   to save a name of up to 100 UTF-16 units on the server.
+6. Select a user turn and choose **Edit turn**. **Send as branch** submits
+   the edited text against the selected message ID. **Cancel edit** restores
+   the previous draft. For an assistant turn choose **Retry reply**.
+   The earlier answers remain accessible through the branch picker.
+   Edits of messages with attached files are disabled.
 
 ### Sessions and limits
 
@@ -29,7 +38,7 @@ The synthetic test server keeps the same guest history for both launches.
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
 limit and operations time out after two minutes. Full sign-in, rich content,
-attachments, tools, search and remote branch editing are still open.
+attachments, tools and full-text message search are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 
@@ -61,6 +70,7 @@ Include that license with any distributed bundle containing the upstream code.
 | --- | --- |
 | `components/chat/Alternatives.svelte` | Computes the selected index and renders the counter and previous/next controls. |
 | `utils/tree/buildSubtree.ts` | Resolves the ancestor chain for the active reply. |
+| `utils/generationState.ts` and `types/MessageUpdate.ts` | Detect active assistant generations and wait for a cancelled turn to settle. |
 | `utils/tree/addSibling.ts` | Appends an alternative and updates the parent message's children. |
 | `stores/composerDrafts.ts` | Saves a draft on leaving a conversation and retrieves it on return. |
 

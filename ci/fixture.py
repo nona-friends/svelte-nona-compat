@@ -19,6 +19,7 @@ nonce = uuid.uuid4().hex[:8]
 prefix = "/fixture"
 chats = {}
 session_opened = False
+settling = 0
 
 
 def chat(key, name, model):
@@ -36,6 +37,8 @@ def add(item, parent, role, text):
     base["children"].append(key)
     item["messages"].append(dict(id=key, content=text, **{"from":role},
                                   children=[], ancestors=base["ancestors"] + [parent]))
+    if role == 'assistant':
+        item["messages"][-1]["updates"] = [{"type": "turnState", "state": "done"}]
     return key
 
 
@@ -64,12 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        global session_opened
+        global session_opened, settling
         path = self.path
         if session_opened and self.headers.get('Cookie') != 'guest=' + nonce:
             return self.reply({}, 401)
         if path == prefix + '/api/v2/conversations?p=0':
-            if session_opened:
+            if session_opened and (tmp / 'restart').exists():
                 print('PASS supplied session on restart')
             session_opened = True
             rows = [dict(id=key, _id=key, title=item['title'], model=item['model'])
@@ -82,11 +85,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(json=[dict(id=m) for m in models]))
         key = path.split('/')[-1]
         if path == prefix + '/api/v2/conversations/' + key and key in chats:
+            if key == ids[2] and settling:
+                settling -= 1
+                if settling:
+                    return self.reply(dict(json={**chats[key], "turnState": {"status": "running"}}))
+                print("PASS stop settled after refresh")
             return self.reply(dict(json=chats[key]))
         return self.reply({}, 404)
 
+    def do_PATCH(self):
+        if self.headers.get('Cookie') != 'guest=' + nonce or self.headers.get('Origin') != origin:
+            return self.reply({}, 403)
+        assert self.path == prefix + '/api/v2/conversations/' + ids[2]
+        patch = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert patch == {'title': 'Travel notes'}
+        chats[ids[2]].update(patch)
+        print('PASS rename')
+        return self.reply(dict(json=dict(success=True)))
+
     def do_POST(self):
-        global stream_id
+        global stream_id, settling
         if self.headers.get('Cookie') != 'guest=' + nonce or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         length = int(self.headers['Content-Length'])
@@ -100,6 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             point = json.loads(body)
             assert stream_id and point == dict(generationId=stream_id, seenContentLength=len('Halfway'))
             stopped.set()
+            settling = 2
             print('PASS stop signal')
             return self.reply(dict(cancelledQueuedInputs=[]))
         assert self.path == path
@@ -109,11 +128,28 @@ class Handler(BaseHTTPRequestHandler):
                   for p in form.iter_parts()}
         data = json.loads(fields['data'])
         current = chats[ids[2]]
-        assert data['id'] == current['messages'][-1]['id'] and data['is_retry'] is False
         assert str(uuid.UUID(data['generationId'])) == data['generationId']
+        if data.get('inputs') == 'Fail here':
+            return self.reply({}, 503)
         self.send_response(200)
         self.send_header('Content-Type', 'application/jsonl')
         self.end_headers()
+        if data['is_retry']:
+            original = current['messages'][1]
+            if 'inputs' not in data:
+                assert data['id'] == current['messages'][2]['id']
+                parent = original['id']
+                answer = 'Second reply ' + nonce
+                print('PASS retry selected assistant')
+            else:
+                assert data['id'] == original['id'] and data['inputs'] == 'Edited question'
+                parent = add(current, current['rootMessageId'], 'user', data['inputs'])
+                answer = 'Branch reply ' + nonce
+                print('PASS edit selected user')
+            add(current, parent, 'assistant', answer)
+            self.wfile.write(json.dumps(dict(type='finalAnswer', text=answer, interrupted=False)).encode() + b'\n')
+            return
+        assert data['id'] == current['messages'][-1]['id']
         if data['inputs'] == 'Pause here':
             stream_id = data['generationId']
             self.wfile.write(b'{"type":"stream","token":"Halfway"}\n')

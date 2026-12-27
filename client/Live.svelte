@@ -3,6 +3,7 @@
   import { saveComposerDraft, takeComposerDraft } from './upstream/src/lib/stores/composerDrafts.ts'
   import { createClient, messagePath } from './api.js'
   import { caption, chunk, chunkSize } from './display.js'
+  import { isConversationGenerationActive } from './upstream/src/lib/utils/generationState.ts'
 
   let { endpoint = '', credentials = {}, testSession = false } = $props()
   let server = $state(endpoint)
@@ -19,14 +20,25 @@
   let path = $state.raw([])
   let cursor = $state(0)
   let draft = $state('')
+  let title = $state('')
+  let filter = $state('')
+  let edit = $state(null)
+  let truncateAt = $state(-1)
+  let editing = $derived(edit !== null)
+  let navigating = $derived(busy || editing)
   let generating = $state('')
+  let stale = $state(false)
+  let waiting = $derived(stale || running(conversation))
   let offset = $state(0)
   let locked = $derived(!!(credentials.token || credentials.cookie || testSession))
-  let readOnly = $derived(!!credentials.token || !!conversation?.shared ||
+  let readOnly = $derived(!!credentials.token || !!conversation?.shared || !!conversation?.managedBy ||
     !!conversation?.slackThreadUrl || !!conversation?.automationRepoUrl || !!conversation?.mlAssistant)
   let message = $derived(path[cursor] ?? { id: '' })
   let siblings = $derived(path[cursor - 1]?.children ?? [message.id])
-  let text = $derived(transcript(path, generating))
+  let text = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), generating))
+  let canBranch = $derived(message.from === 'assistant' || (message.from === 'user' &&
+    !message.files?.length && message.content.length <= 65535 && !message.content.includes('\0') &&
+    message.content.isWellFormed()))
   let last = $derived(Math.max(0, Math.ceil(text.length / chunkSize) - 1))
   let part = $derived(Math.max(0, last - offset))
   let displayed = $derived(chunk(text, part))
@@ -35,6 +47,19 @@
   let request = null
   let scope = ''
   let generation = null
+
+  function running(chat) {
+    if (!chat) return false
+    if (chat.turnState?.status) return chat.turnState.status === 'running'
+    return isConversationGenerationActive(chat.messages)
+  }
+
+  function restoreTranscript() {
+    if (!generating) return
+    generating = ''
+    truncateAt = -1
+    stale = true
+  }
 
   function transcript(messages, stream) {
     const body = messages.filter(m => m.from !== 'system').map(m => {
@@ -49,6 +74,7 @@
     if (!previous) return
     request = null
     generation = null
+    restoreTranscript()
     clearTimeout(previous.timeout)
     previous.controller.abort()
     busy = false
@@ -65,9 +91,19 @@
         generationId: point.generationId, seenContentLength: point.seenContentLength
       }, signal)
       if (!active()) return
-      const updated = await session.get(point.id, signal)
+      let updated = await session.get(point.id, signal)
+      for (let attempt = 0; active() && running(updated) && attempt < 8; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 400))
+        if (!active()) return
+        updated = await session.get(point.id, signal)
+      }
       if (!active()) return
       show(updated, position)
+      const reply = updated.messages.find(m => m.generationId === point.generationId && m.from === 'assistant')
+      if (reply) {
+        path = messagePath(updated, reply.id)
+        cursor = path.findIndex(m => m.id === reply.id)
+      }
       status = 'Stop acknowledged. Refresh to check the saved reply.'
     })
   }
@@ -84,8 +120,10 @@
       await action(controller.signal, active)
     } catch (error) {
       if (!active()) return
+      restoreTranscript()
       status = error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.' : '')
         : 'Request failed. Check the server address, connection and Chat UI version.'
+      if (stale) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
     } finally {
       clearTimeout(task.timeout)
       if (active()) {
@@ -97,7 +135,7 @@
   }
 
   function changeServer(value) {
-    if (locked || busy) return
+    if (locked || navigating) return
     if (connected) {
       remember()
       connected = false
@@ -105,6 +143,8 @@
       models = []
       more = false
       page = 0
+      title = ''
+      filter = ''
       position = -1
       session = null
       install(null)
@@ -129,8 +169,11 @@
       }
     }
     conversation = next
+    stale = false
     path = chain
     cursor = index
+    edit = null
+    truncateAt = -1
     offset = 0
     generating = ''
     draft = next ? takeComposerDraft(scope + '/' + next.id).draft : ''
@@ -141,7 +184,8 @@
     const leaf = next?.messages.find(m => m.id === selection?.leaf)
     install(next, selection?.selected, leaf?.id)
     position = index
-    status = next ? 'Conversation loaded' : 'No conversations yet.'
+    status = running(next) ? 'Generation in progress. Refresh to check for the saved reply.'
+      : next ? 'Conversation loaded' : 'No conversations yet.'
   }
 
   function connect() {
@@ -169,8 +213,57 @@
       page = 0
       model = 0
       models = available
+      filter = ''
+      title = ''
       connected = true
       show(chat, first ? 0 : -1)
+    })
+  }
+
+  function search(query) {
+    run('Searching recent and older conversations…', async (signal, active) => {
+      const result = await session.search(query, signal)
+      if (!active()) return
+      const first = result.conversations[0]
+      const chat = first ? await session.get(first.id, signal) : null
+      if (!active()) return
+      show(chat, first ? 0 : -1)
+      filter = query
+      title = ''
+      history = result.conversations
+      more = result.hasMore
+      page = 0
+      if (query) status = history.length ? 'Matching conversations · ' + history.length : 'No matching conversations'
+    })
+  }
+
+  function rename() {
+    const id = conversation.id
+    const value = title.trim()
+    if (!value || value.length > 100) {
+      status = 'A conversation title needs 1 to 100 characters.'
+      return
+    }
+    run('Renaming…', async (signal, active) => {
+      const saved = await session.rename(id, value, signal)
+      if (!active()) return
+      conversation = { ...conversation, title: saved }
+      history = history.map(item => item.id === id ? { ...item, title: saved } : item)
+      title = ''
+      if (filter && !saved.toLowerCase().includes(filter.toLowerCase())) {
+        const list = await session.list(0, signal)
+        if (!active()) return
+        filter = ''
+        history = list.conversations
+        page = 0
+        more = list.hasMore
+        position = history.findIndex(item => item.id === id)
+        if (position < 0) {
+          history = [conversation, ...history]
+          position = 0
+        }
+      }
+      status = 'Conversation renamed'
     })
   }
 
@@ -202,7 +295,7 @@
   }
 
   function branch(event) {
-    if (busy || !conversation || !siblings.includes(event.id)) return
+    if (navigating || generating || !conversation || !siblings.includes(event.id)) return
     try {
       const next = messagePath(conversation, event.id)
       const index = next.findIndex(m => m.id === event.id)
@@ -221,33 +314,48 @@
     run('Creating conversation…', async (signal, active) => {
       const created = await session.create(models[model].id, signal)
       if (!active()) return
-      // A created chat belongs to the newest page. Refetch on subsequent paging.
-      if (page !== 0) {
-        const first = await session.list(0, signal)
-        if (!active()) return
-        history = first.conversations
-        page = 0
-        more = first.hasMore
-      }
-      history = [created, ...history.filter(item => item.id !== created.id)]
-      show(created, 0)
+      // The insert can move the previous last item onto page two.
+      const first = await session.list(0, signal)
+      if (!active()) return
+      filter = ''
+      title = ''
+      page = 0
+      more = first.hasMore
+      history = first.conversations
+      const index = history.findIndex(item => item.id === created.id)
+      if (index < 0) history = [created, ...history]
+      show(created, Math.max(0, index))
       status = 'Conversation created'
     })
   }
 
-  function send() {
-    if (!draft.trim() || !conversation || readOnly || busy) return
-    const inputs = draft
+  function branchAction() {
+    if (editing) {
+      edit = null
+      status = stale ? 'Original draft restored. Refresh before retrying.' : 'Edit cancelled. Original draft restored.'
+    } else if (message.from === 'user') {
+      edit = message.content
+      status = 'Edit the message below. Sending creates a new branch.'
+    } else {
+      send(true)
+    }
+  }
+
+  function send(retryAssistant = false) {
+    const inputs = retryAssistant ? undefined : (edit ?? draft)
+    if ((!retryAssistant && !inputs.trim()) || !conversation || readOnly || busy || generating || waiting) return
+    const retry = retryAssistant || editing
     const id = conversation.id
-    const parent = path.at(-1)?.id
+    const parent = retry ? message.id : path.at(-1)?.id
     run('Generating…', async (signal, active) => {
       let tokens = ''
-      const prefix = '\n\nYou\n' + inputs + '\n\nAssistant\n'
+      truncateAt = retry ? cursor : -1
+      const prefix = (retryAssistant ? '' : '\n\nYou\n' + inputs) + '\n\nAssistant\n'
       generating = prefix
       offset = 0
       const generationId = process.getBuiltinModule('node:crypto').randomUUID()
       generation = { id, generationId, seenContentLength: 0 }
-      const result = await session.send(id, { inputs, id: parent, generationId }, update => {
+      const result = await session.send(id, { inputs, id: parent, generationId, is_retry: retry }, update => {
         if (!active()) return
         if (update.type === 'stream') tokens += update.token
         if (update.type === 'finalAnswer') tokens = update.text
@@ -257,11 +365,14 @@
       if (!active()) return
       generation = null
       generating = prefix + result.text
-      draft = ''
+      if (!retry) draft = ''
+      edit = null
       // The server owns message IDs. Refresh before allowing another turn.
       const saved = await session.get(id, signal)
       if (!active()) return
+      const savedDraft = draft
       install(saved)
+      draft = savedDraft
       status = result.interrupted ? 'Generation interrupted' : 'Reply received'
     })
   }
@@ -269,17 +380,27 @@
 
 <div class="workspace">
   <section class="toolbar">
-    <input aria-label="Chat UI server" value={server} disabled={locked || busy}
+    <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
-    <button class="compact" onclick={connect} disabled={busy || !server.trim()}>Connect</button>
+    <button class="compact" onclick={connect} disabled={navigating || !server.trim()}>Connect</button>
     <button class="compact" onclick={cancel} disabled={!busy}>Cancel</button>
   </section>
   <p class="hint">{status}</p>
   <section>
-    <button class="compact" onclick={() => move(-1)} disabled={busy || (page === 0 && position <= 0)}>Newer chat</button>
-    <button class="compact" onclick={() => move(1)} disabled={busy || (!more && position + 1 >= history.length)}>Older chat</button>
-    <button class="compact" onclick={() => move(0)} disabled={busy || !conversation}>Refresh</button>
-    <p>{connected ? 'Page ' + (page + 1) + '   ·   ' + (position + 1) + ' of ' + history.length : 'Disconnected'}</p>
+    <button class="compact" onclick={() => move(-1)} disabled={navigating || (page === 0 && position <= 0)}>Newer chat</button>
+    <button class="compact" onclick={() => move(1)} disabled={navigating || (!more && position + 1 >= history.length)}>Older chat</button>
+    <button class="compact" onclick={() => move(0)} disabled={navigating || !conversation}>Refresh</button>
+    <p>{connected ? (filter ? 'Results' : 'Page ' + (page + 1)) + '   ·   ' + (position + 1) + ' of ' + history.length : 'Disconnected'}</p>
+  </section>
+  <section>
+    <input aria-label="Conversation title" value={title} disabled={!connected || navigating}
+      oninput={e => title = e.target.value} />
+    <button class="compact" onclick={() => search(title.trim())} disabled={navigating || !connected || !title.trim()}>Find title</button>
+    <button class="compact" onclick={() => search('')} disabled={navigating || !connected}>All chats</button>
+    <button class="compact" onclick={rename} disabled={navigating || !conversation || readOnly || !title.trim()}>Rename</button>
+    <button class="compact" onclick={branchAction} disabled={busy || !conversation || readOnly || !canBranch || ((waiting || !!generating) && !editing)}>
+      {editing ? 'Cancel edit' : message.from === 'assistant' ? 'Retry reply' : 'Edit turn'}
+    </button>
   </section>
   <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
   <p class="hint">{caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
@@ -287,17 +408,17 @@
   <section>
     <button class="compact" onclick={() => offset = offset + 1} disabled={part === 0}>Earlier text</button>
     <button class="compact" onclick={() => offset = offset - 1} disabled={part === last}>Later text</button>
-    <button class="compact" onclick={() => cursor = cursor - 1} disabled={busy || cursor <= 0}>Prior turn</button>
-    <button class="compact" onclick={() => cursor = cursor + 1} disabled={busy || cursor + 1 >= path.length}>Later turn</button>
+    <button class="compact" onclick={() => cursor = cursor - 1} disabled={navigating || cursor <= 0}>Prior turn</button>
+    <button class="compact" onclick={() => cursor = cursor + 1} disabled={navigating || cursor + 1 >= path.length}>Later turn</button>
     <p class="hint">{path.length ? 'Turn ' + (cursor + 1) + ' of ' + path.length + ' · ' + message.from : 'No turns'}</p>
   </section>
-  <Alternatives {message} alternatives={siblings} loading={busy} onshowAlternateMsg={branch} />
-  <textarea aria-label="Message" value={draft} disabled={busy || !conversation || readOnly}
-    oninput={e => draft = e.target.value}></textarea>
+  <Alternatives {message} alternatives={siblings} loading={navigating || !!generating} onshowAlternateMsg={branch} />
+  <textarea aria-label="Message" value={edit ?? draft} disabled={busy || !conversation || readOnly}
+    oninput={e => { if (editing) edit = e.target.value; else draft = e.target.value }}></textarea>
   <section>
-    <button onclick={send} disabled={busy || !conversation || readOnly || !!generating || !draft.trim()}>Send message</button>
+    <button onclick={() => send()} disabled={busy || waiting || !conversation || readOnly || !!generating || !(edit ?? draft).trim()}>{editing ? 'Send as branch' : 'Send message'}</button>
     <button class="compact" onclick={() => model = (model + 1) % models.length} disabled={busy || models.length < 2}>Next model</button>
-    <button class="compact" onclick={start} disabled={busy || !models.length}>New chat</button>
+    <button class="compact" onclick={start} disabled={navigating || !models.length}>New chat</button>
     <p class="hint">{credentials.token ? 'Read-only token session' : (caption(models[model]?.id) || 'No model selected')}</p>
   </section>
 </div>

@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 
 for (const [entry, output] of [['probe.js', 'probe'], ['native.js', 'client']]) {
   const result = await bundle(entry, 'out/' + output + '.js', {
+    '$lib/types/MessageUpdate': './client/upstream/src/lib/types/MessageUpdate.ts',
     '~icons/carbon/chevron-left': './client/Previous.svelte',
     '~icons/carbon/chevron-right': './client/Next.svelte',
     uuid: './client/session-id.js'
