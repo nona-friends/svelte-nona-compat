@@ -14,6 +14,11 @@ function template(html) {
     if (node.type !== 'RegularElement') throw new Error('Unsupported template ' + node.type)
     const props = {}
     for (const a of node.attributes) {
+      if (node.name === 'input' && a.type === 'Attribute' && a.name === 'type' &&
+          a.value.length === 1 && a.value[0].type === 'Text' && ['password', 'text'].includes(a.value[0].data)) {
+        props.type = a.value[0].data
+        continue
+      }
       if (a.type !== 'Attribute' || !['class', 'value', 'disabled', 'aria-label', 'readonly', 'hidden'].includes(a.name)) {
         throw new Error('Unsupported attribute ' + a.name)
       }

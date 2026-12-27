@@ -1,6 +1,7 @@
 import { mount } from './src/index.js'
 import App from './client/App'
 import Deferred from './tests/Deferred.svelte'
+import Password from './tests/Password.svelte'
 import { check } from './client/check.js'
 import { caption, chunk, chunkSize } from './client/display.js'
 
@@ -14,6 +15,7 @@ function assert(ok, message) {
 class Element {
   constructor(kind, props, children) {
     this.kind = kind
+    this.bounds = { x: 0, y: 0, width: 80, height: 40 }
     this.props = props
     this.children = children
     this.listener = null
@@ -22,7 +24,7 @@ class Element {
   }
   on(event, fn) {
     if (event === 'focus') {
-      assert(this.kind === 'entry' || this.props.editable, 'Unexpected editor focus listener')
+      assert(['entry', 'password'].includes(this.kind) || this.props.editable, 'Unexpected editor focus listener')
       this.focusListener = fn
       return () => { this.focusListener = null }
     }
@@ -151,6 +153,24 @@ setTimeout(() => {
   deferred.unmount()
   setTimeout(() => {
     assert(disposals === 2 && active === 0 && cleaned === 1, 'Late update revived closed scene')
+    const lines = []
+    const log = console.log
+    try {
+      console.log = line => lines.push(line)
+      const privateApp = mount({ Window, Element }, Password, { trace: true })
+      const field = visible().find(w => w.kind === 'password')
+      assert(field?.props.text === 'dummy-initial', 'Password lost its initial value')
+      field.focus()
+      button('Clear field').listener()
+      assert(field.props.text === '' && view().includes('Empty'), 'Password did not clear')
+      field.props.text = 'dummy-edit'
+      field.listener({ text: field.props.text })
+      assert(view().includes('Filled') && field === win.focused, 'Password input lost focus or value')
+      privateApp.unmount()
+    } finally { console.log = log }
+    assert(lines.some(line => line.includes('entry Private field')), 'Missing accessible field name')
+    assert(!lines.some(line => line.includes('dummy-')), 'Password in native trace')
+    assert(disposals === 3 && active === 0, 'Password widget leaked')
     console.log('PASS client interactions and teardown')
   }, 0)
 }, 0)

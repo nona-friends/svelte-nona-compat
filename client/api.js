@@ -2,6 +2,7 @@ import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
 import { fileParts } from './attachments.js'
 import { serverCatalog, toolSelection } from './tools.js'
 import { preprompt, settingsApi } from './settings.js'
+import { accountApi } from './account.js'
 import { downloadsApi } from './downloads.js'
 import { modelApi } from './model-api.js'
 import { sharingApi } from './sharing.js'
@@ -142,6 +143,7 @@ function session(url, initial) {
     for (const pair of initial.split(';')) put(pair.trim(), Infinity)
   }
   return {
+    clear() { cookies.clear() },
     read() {
       const pairs = []
       for (const item of cookies.values()) if (item.expiry > Date.now()) pairs.push(item.pair)
@@ -308,13 +310,22 @@ export function createClient(base, options = {}) {
   requireShape((url.protocol === 'https:' || (local && url.protocol === 'http:')) &&
     !url.username && !url.password && !url.search && !url.hash, 'Invalid Chat UI URL')
   const root = url.origin + url.pathname.replace(/\/+$/, '')
-  const token = options.token
+  let token = options.token
   requireShape(!token || (typeof token === 'string' && !options.cookie && token.length <= 8192 &&
     /^[!-~]+$/.test(token)), 'Invalid Chat UI credentials')
   const jar = session(url, options.cookie)
   let catalog = []
+  let closed = false
+
+  function disconnect() {
+    closed = true
+    token = undefined
+    jar.clear()
+    catalog = []
+  }
 
   async function request(path, signal, init = {}) {
+    requireShape(!closed, 'Chat UI session is closed')
     if (signal?.aborted) throw signal.reason
     const { method = 'GET', body, type = 'application/json', onChunk, budget } = init
     const headers = { accept: init.download || (init.sse ? 'text/event-stream'
@@ -343,7 +354,20 @@ export function createClient(base, options = {}) {
       throw disconnected()
     }
     try {
+      requireShape(!closed, 'Chat UI session is closed')
+      // SvelteKit expires the session and redirects to the deployment root.
+      // Never follow a redirect with caller credentials.
+      if (init.logout && response.status === 302) {
+        const location = response.headers.get('location')
+        requireShape(method === 'POST' && path === '/logout' &&
+          (location === root + '/' || location === root.slice(url.origin.length) + '/'),
+          'Unexpected sign-out destination')
+        disconnect()
+        if (response.body) try { await response.body.cancel() } catch {}
+        return true
+      }
       if (!response.ok) throw httpError(response.status)
+      if (init.logout) throw new Error('Unconfirmed sign-out')
       if (init.sse) requireShape(response.status === 200 &&
         response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/event-stream',
         'Invalid Chat UI event stream')
@@ -402,6 +426,8 @@ export function createClient(base, options = {}) {
   }
   const profile = settingsApi(request, unpack, !!token)
   return {
+    address: root, disconnect,
+    ...accountApi(request, unpack, !!token, root),
     ...profile,
     ...sharingApi(request, unpack, !!token, objectId, shareId, get, root),
     ...modelApi(request, unpack, !!token, objectId, get, profile.settings),

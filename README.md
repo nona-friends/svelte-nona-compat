@@ -4,7 +4,12 @@ This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
 Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
-tracks the remaining work, including login, file previews, tool authorization and model configuration.
+tracks the remaining work, including OIDC login, file previews, tool authorization and model configuration.
+
+Use [Account](client/README.md#account) to inspect the connected profile,
+check guest permissions, switch to read-only API access, disconnect locally
+or sign out of a Chat UI session. The [GTK test](ci/account.sh) uses
+disposable profiles and synthetic credentials on a local server.
 
 Use [Share](client/README.md#share-a-conversation) to create a public link,
 open a link on the same deployment or import a shared chat. A link opens
@@ -169,7 +174,8 @@ The package uses the pinned Svelte compiler and Svelte's reactivity
 runtime from the same release. The build converts static template literals
 to trees. The host implements their traversal and connects individual native
 events to compiled handlers. Supported cases include nested single-root
-components, props, state, derived values, text, buttons, single-line inputs,
+components, props, state, derived values, text, buttons, single-line inputs
+(including static `type="password"` with a masked value omitted from view traces),
 text areas and fixed row/column layouts. Use `hidden={condition}` to switch
 between mounted Svelte panels. Hidden widgets leave the native layout and
 the tab order. Revealing the panel rebuilds the controls from current state

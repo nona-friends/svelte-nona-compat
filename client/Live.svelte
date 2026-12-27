@@ -17,7 +17,17 @@
   import { turnEnded } from './model-api.js'
   import { capabilities, cardsPerPage, checkMissingModel, modelDescription, modelName, modelPage, providerLabel } from './models-view.js'
 
-  let { endpoint = '', credentials = {}, testSession = false, chooseFile, chooseFolder } = $props()
+  let { endpoint = '', credentials: startup = {}, testSession = false, chooseFile, chooseFolder } = $props()
+  let credentials = $state.raw({ ...startup })
+  let tokenSession = $state(!!startup.token)
+  let accountOpen = $state(false)
+  let tokenInput = $state('')
+  let profileView = $state.raw(null)
+  let accountTarget = $state('')
+  let loginRequired = $state(false)
+  let accountId
+  let leaving = $state('')
+  let signingOut = $state(false)
   let server = $state(endpoint)
   let connected = $state(false)
   let busy = $state(false)
@@ -60,8 +70,10 @@
   let waiting = $derived(stale || !!subscription || running(conversation) || !!replayTarget(conversation))
   let offset = $state(0)
   let split = $state(0)
-  let locked = $derived(!!(credentials.token || credentials.cookie || testSession))
-  let readOnly = $derived(!!credentials.token || !!conversation?.shared || !!conversation?.managedBy ||
+  let locked = $derived(!!(tokenSession || credentials.cookie || testSession))
+  let viewOnly = $derived(tokenSession || loginRequired)
+  let accessHint = $derived(loginRequired ? 'Sign in required' : 'Read-only token session')
+  let readOnly = $derived(viewOnly || !!conversation?.shared || !!conversation?.managedBy ||
     !!conversation?.slackThreadUrl || !!conversation?.automationRepoUrl || !!conversation?.mlAssistant)
   let canStop = $derived(!busy && !readOnly && replayRunning && !!subscription &&
     path.some(m => m.id === subscription.messageId))
@@ -77,7 +89,7 @@
   let part = $derived(Math.max(0, last - offset))
   let displayed = $derived(transcriptChunk(text, part, split))
   const selections = new Map()
-  let session = null
+  let session = $state.raw(null)
   let request = null
   let scope = ''
   let draftScope = ''
@@ -110,7 +122,6 @@
   let confirmation = $state.raw(null)
   let deleting = $state(false)
   let uncertainDelete = $state(false)
-  let tokenSession = $derived(!!credentials.token)
   let current = $derived(conversation?.id)
   let modelsOpen = $state(false)
   let modelQuery = $state('')
@@ -192,7 +203,7 @@
     })
   }
   function importLink() {
-    if (busy || !shared || tokenSession || sharePhase !== 'preview') return
+    if (busy || !shared || viewOnly || sharePhase !== 'preview') return
     const leaf = publicPath.at(-1)?.id
     const selected = publicTurn.id
     shareWrite = 'import'
@@ -313,7 +324,7 @@
 
   async function readConversation(id, signal, active) {
     const chat = await session.get(id, signal)
-    if (active() && !tokenSession) {
+    if (active() && !viewOnly) {
       const check = await checkMissingModel(session, models, chat, signal)
       if (active()) modelCheck = check
     }
@@ -338,7 +349,7 @@
       const check = await checkMissingModel(session, rows, conversation, signal)
       if (!active()) return
       let profile = null
-      if (!tokenSession) {
+      if (!viewOnly) {
         try { profile = await session.settings(signal) }
         catch (error) { if (unconfirmedDefault) throw error }
       }
@@ -372,7 +383,7 @@
     })
   }
   function chooseModel() {
-    if (busy || tokenSession || !detail || replacement) return
+    if (busy || viewOnly || !detail || replacement) return
     const id = detail.id
     choosingDefault = true
     unconfirmedDefault = true
@@ -424,15 +435,17 @@
     if (active()) providers = Array.from(new Set(['auto', 'preferred', 'fastest', 'cheapest', ...choices]))
   }
   function preferences() {
-    if (navigating || !session || credentials.token) return
+    if (navigating || !session || viewOnly) return
     run('Loading settings…', async (signal, active) => {
-      let who = 'Account unavailable'
       let hosted = null
-      try {
-        const user = await session.account(signal)
-        who = user ? caption(user.username) || 'Signed in' : 'Guest'
-      } catch {}
-      if (!active()) return
+      const access = await session.sessionAccess(signal)
+      if (!active() || !sameIdentity(access.user)) return
+      loginRequired = access.loginRequired
+      if (loginRequired) {
+        status = 'Sign in to change settings.'
+        return
+      }
+      const who = access.user ? caption(access.user.username) || 'Signed in' : 'Guest'
       try { hosted = await session.isHuggingChat(signal) } catch {}
       if (!active()) return
       // Keep UI edits and the API's conflict baseline in sync on cancellation.
@@ -484,7 +497,7 @@
   }
 
   function replayTarget(chat) {
-    if (!chat || chat.shared || tokenSession) return
+    if (!chat || chat.shared || viewOnly) return
     const last = chat.messages.findLast(m => m.from === 'assistant')
     if (!last?.generationId || last.interrupted) return
     // The state and message snapshots can be written in different commits.
@@ -523,7 +536,7 @@
     const active = () => subscription === task && session === client && conversation?.id === chat.id
     replayRunning = running(chat)
     function announce(text) {
-      if (!busy && !shareOpen && !historyOpen && !filesOpen && !modelsOpen && !settingsOpen) status = text
+      if (!busy && !accountOpen && !shareOpen && !historyOpen && !filesOpen && !modelsOpen && !settingsOpen) status = text
     }
     const project = replayMessage(turn)
     let pending, frame, timeout, failed = false
@@ -620,6 +633,12 @@
     previous.controller.abort()
     busy = false
     if (shareWrite === 'publish') sharePhase = 'unknown'
+    if (signingOut) {
+      signingOut = false
+      discardSession()
+      status = 'Sign-out unconfirmed. Local data cleared. Check the server session.'
+      return
+    }
     status = shareWrite === 'publish' ? 'Share creation unconfirmed. The snapshot may already be public.' :
       shareWrite === 'imported' ? 'Import confirmed. Open History to find the conversation.' :
       shareWrite === 'import' ? 'Import unconfirmed. Check History before retrying.' :
@@ -686,7 +705,7 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT'].includes(error.code) ? error.message
+      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT', 'CHAT_ACCOUNT'].includes(error.code) ? error.message
         : error.status ? httpStatus(error.status)
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (shareWrite === 'publish' && error.uncertain) sharePhase = 'unknown'
@@ -708,6 +727,159 @@
         busy = false
       }
     }
+  }
+
+  function closeAccount() {
+    tokenInput = ''
+    leaving = ''
+    profileView = null
+    accountTarget = ''
+    accountOpen = false
+    status = connected ? 'Connected' : 'Connect to load your conversations.'
+  }
+
+  // Explicit local disconnect, confirmed logout and a change of identity
+  // all invalidate the previous drafts, message selection and file chooser.
+  function discardSession() {
+    detach()
+    session?.disconnect()
+    session = null
+    credentials = {}
+    tokenSession = false
+    loginRequired = false
+    connected = false
+    scope = draftScope = ''
+    clearDrafts()
+    install(null)
+    resetTools()
+    toolDetails = false
+    history = []
+    historyRows = messageHits = null
+    historyQuery = modelQuery = ''
+    more = false
+    page = model = historyOffset = modelOffset = 0
+    position = -1
+    models = downloads = providers = []
+    detail = replacement = modelCheck = savedSettings = huggingChat = form = null
+    changes = {}
+    unconfirmedDefault = uncertainDelete = false
+    filename = directory = title = filter = account = ''
+    profileView = null
+    accountId = undefined
+    shared = null
+    publicLink = shareInput = ''
+    publicPath = []
+    closeAccount()
+  }
+
+  function sameIdentity(user) {
+    if (accountId === undefined || accountId === (user?.id ?? null)) return true
+    discardSession()
+    status = 'Account changed. Reconnect to load the current session.'
+    return false
+  }
+
+  function openAccount() {
+    if (testSession || navigating || !server.trim()) return
+    leaving = ''
+    tokenInput = ''
+    profileView = null
+    accountTarget = ''
+    accountOpen = true
+    run('Loading account…', async (signal, active) => {
+      const url = server.trim()
+      const client = session && scope === url ? session : createClient(url, credentials)
+      accountTarget = client.address
+      let info
+      try { info = await client.accountInfo(signal) }
+      finally { if (client !== session) client.disconnect() }
+      if (!active()) return
+      if (client === session) {
+        if (!sameIdentity(info.user)) return
+        loginRequired = !info.user && info.loginEnabled
+      }
+      profileView = info
+      status = info.user ? 'Account verified' : info.loginEnabled ? 'Guest · sign-in available' : 'Guest'
+    })
+  }
+
+  function signIn() {
+    if (locked || busy || !accountOpen || !accountTarget || !tokenInput) return
+    const token = tokenInput
+    tokenInput = ''
+    if (token.length > 8192 || !/^[!-~]+$/.test(token)) {
+      status = 'Enter a single access token without spaces.'
+      return
+    }
+    run('Checking account…', async (signal, active) => {
+      const url = server.trim()
+      const client = createClient(accountTarget, { token })
+      let accepted = false
+      try {
+        const info = await client.accountInfo(signal)
+        if (!active()) return
+        if (!info.user) {
+          status = 'The server did not confirm an account for this token.'
+          return
+        }
+        const listing = await client.list(0, signal)
+        if (!active()) return
+        const first = listing.conversations[0]
+        const chat = first ? await client.get(first.id, signal) : null
+        if (!active()) return
+        discardSession()
+        accepted = true
+        session = client
+        scope = url
+        accountId = info.user.id
+        draftScope = process.getBuiltinModule('node:crypto').randomUUID()
+        tokenSession = true
+        connected = true
+        history = listing.conversations
+        more = listing.hasMore
+        show(chat, first ? 0 : -1)
+        status = 'Signed in · ' + caption(info.user.username || info.user.id) + ' · Read only'
+      } catch (error) {
+        if (!active()) return
+        if (![401, 403, 500].includes(error.status)) throw error
+        status = 'Sign-in failed. Check the server, token permissions and existing Chat UI profile.'
+      } finally {
+        if (!accepted) client.disconnect()
+      }
+    })
+  }
+
+  function leaveAccount() {
+    if (busy || !leaving) return
+    if (leaving === 'local') {
+      discardSession()
+      status = 'Disconnected. Local session data cleared.'
+      return
+    }
+    const user = profileView?.user
+    if (!user || !profileView.canSignOut || !connected || !session) return
+    leaving = ''
+    profileView = null
+    signingOut = true
+    run('Signing out…', async (signal, active) => {
+      try {
+        await session.signOut(user.id, signal)
+        if (!active()) return
+        discardSession()
+        status = 'Chat UI session cleared. External sign-in may still be active.'
+      } catch (error) {
+        if (!active()) return
+        if (error.reason === 'changed' || error.reason === 'guest' || error.uncertain) {
+          discardSession()
+          status = error.uncertain ? 'Sign-out unconfirmed. Local data cleared. Check the server session.' :
+            'Account changed. Local data cleared.'
+          return
+        }
+        throw error
+      } finally {
+        if (active()) signingOut = false
+      }
+    })
   }
 
   function changeServer(value) {
@@ -897,7 +1069,7 @@
         status = 'Message changed. Search again.'
         return
       }
-      const check = tokenSession ? null : await checkMissingModel(session, models, chat, signal)
+      const check = viewOnly ? null : await checkMissingModel(session, models, chat, signal)
       if (!active()) return
       closeHistory()
       remember()
@@ -925,12 +1097,12 @@
     })
   }
   function askDelete(row) {
-    if (busy || confirmation || messageHits || tokenSession || !historyRows?.includes(row) || row.shared) return
+    if (busy || confirmation || messageHits || viewOnly || !historyRows?.includes(row) || row.shared) return
     confirmation = { kind: 'one', row, server: scope }
     status = 'Only the conversation with this ID will be removed.'
   }
   function askDeleteAll() {
-    if (busy || confirmation || messageHits || tokenSession || !historyRows?.length) return
+    if (busy || confirmation || messageHits || viewOnly || !historyRows?.length) return
     confirmation = { kind: 'all', server: scope }
     status = 'This applies to every conversation in the connected account or guest session.'
   }
@@ -941,7 +1113,7 @@
   function confirmDelete() {
     const target = confirmation
     const rows = historyRows
-    if (busy || tokenSession || !target || !rows || target.server !== scope) return
+    if (busy || viewOnly || !target || !rows || target.server !== scope) return
     const all = target.kind === 'all'
     if (!all && !rows.includes(target.row)) return
     // Disarm before dispatch. A timeout or failed response might follow
@@ -981,12 +1153,15 @@
       const client = session && url === scope ? session : createClient(url, credentials)
       const listing = await client.list(0, signal)
       if (!active()) return
+      const access = await client.sessionAccess(signal)
+      if (!active() || (client === session && !sameIdentity(access.user))) return
+      const limited = access.loginRequired || tokenSession
       const first = listing.conversations[0]
       const chat = first ? await client.get(first.id, signal) : null
       if (!active()) return
       let available = []
       let profile = null
-      if (!credentials.token) {
+      if (!limited) {
         try { available = await client.models(signal) }
         catch { /* Existing conversations still work without the model catalog. */ }
         if (!active()) return
@@ -994,10 +1169,12 @@
         catch { /* Older servers may not expose a complete settings document. */ }
       }
       if (!active()) return
-      const check = tokenSession ? null : await checkMissingModel(client, available, chat, signal)
+      const check = limited ? null : await checkMissingModel(client, available, chat, signal)
       if (!active()) return
       if (client === session) remember()
-      else clearDrafts()
+      else { session?.disconnect(); clearDrafts() }
+      accountId = access.user?.id ?? null
+      loginRequired = access.loginRequired
       conversation = null
       if (client !== session) draftScope = process.getBuiltinModule('node:crypto').randomUUID()
       scope = url
@@ -1110,7 +1287,7 @@
   }
 
   function start(id) {
-    if (navigating || tokenSession || unconfirmedDefault || !models.some(m => m.id === id)) return
+    if (navigating || viewOnly || unconfirmedDefault || !models.some(m => m.id === id)) return
     run('Creating conversation…', async (signal, active) => {
       const created = await session.create(id, signal, savedSettings)
       if (!active()) return
@@ -1286,10 +1463,11 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen || modelsOpen || shareOpen}>
+  <div class="workspace" hidden={accountOpen || settingsOpen || filesOpen || historyOpen || modelsOpen || shareOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
+    <button class="compact" onclick={openAccount} disabled={navigating || !server.trim() || testSession}>Account</button>
     <button class="compact" onclick={connect} disabled={navigating || !server.trim()}>Connect</button>
     <button class="compact" onclick={cancel} disabled={(!busy && !canStop) || choosing}>{canStop ? 'Stop' : 'Cancel'}</button>
   </section>
@@ -1350,12 +1528,56 @@
   <section>
     <button onclick={() => send()} disabled={busy || waiting || blockedModel || !conversation || readOnly || !!generating || !(edit ?? draft).trim()}>{editing ? 'Send as branch' : 'Send message'}</button>
     <button class="compact" onclick={() => model = (model + 1) % models.length}
-      disabled={busy || tokenSession || unconfirmedDefault || !models.length || (models.length === 1 && !!chosen)}>Next model</button>
-    <button class="compact" onclick={() => start(chosen)} disabled={navigating || tokenSession || unconfirmedDefault || !chosen}>New chat</button>
-    <p class="hint">{tokenSession ? 'Read-only token session' : unconfirmedDefault ? 'Reload models to check the default' :
+      disabled={busy || viewOnly || unconfirmedDefault || !models.length || (models.length === 1 && !!chosen)}>Next model</button>
+    <button class="compact" onclick={() => start(chosen)} disabled={navigating || viewOnly || unconfirmedDefault || !chosen}>New chat</button>
+    <p class="hint">{viewOnly ? accessHint : unconfirmedDefault ? 'Reload models to check the default' :
       (caption(chosen) || 'No model selected')}</p>
-    <button class="compact" onclick={preferences} disabled={!connected || navigating || !!credentials.token}>Settings</button>
+    <button class="compact" onclick={preferences} disabled={!connected || navigating || viewOnly}>Settings</button>
   </section>
+  </div>
+  <div class="workspace" hidden={!accountOpen}>
+    <section class="toolbar">
+      <p class="heading">Account</p>
+      <button disabled={busy || !!leaving} onclick={openAccount}>Reload account</button>
+      <button disabled={!!leaving || signingOut} onclick={busy ? cancel : closeAccount}>{busy ? 'Cancel' : 'Back to chat'}</button>
+    </section>
+    <p class="hint">{status}</p>
+    <p>{caption(accountTarget) || 'Check the server address.'}</p>
+    <div hidden={!!leaving}>
+      <p class="heading">{caption(profileView?.appName) || 'Chat UI'}</p>
+      <p>{profileView ? caption(profileView.description) : 'Check the address before connecting.'}</p>
+      <p class="hint">{caption(profileView?.caveat)}</p>
+      <p>{profileView?.user ? caption(profileView.user.username || profileView.user.id) +
+        (profileView.isAdmin ? '   ·   Administrator' : '   ·   Member') : profileView ? 'Guest' : 'Account unavailable'}</p>
+      <p class="hint">{caption(profileView?.user?.email)}</p>
+      <p>{profileView?.user?.outOfCredits ? 'Out of credits' : tokenSession ? 'Token access   ·   Read only' :
+        profileView?.loginEnabled ? 'Browser login uses a separate session.' : 'Session access'}</p>
+      <p class="hint">{caption(profileView?.loginUrl)}</p>
+      <section>
+        <button disabled={busy || !connected || !profileView?.canSignOut} onclick={() => leaving = 'server'}>Sign out</button>
+        <button disabled={busy || (!connected && !locked)} onclick={() => leaving = 'local'}>Disconnect</button>
+        <p class="hint">Disconnect clears this device only.</p>
+      </section>
+      <div hidden={locked}>
+        <p class="heading">Access token</p>
+        <p>Use a trusted server. It receives a write-capable token. This app only reads your chats.</p>
+        <p class="hint">Signing in replaces local drafts and attachments. The token stays in memory until disconnect.</p>
+        <section>
+          <input type="password" aria-label="Access token" value={tokenInput} disabled={busy || !accountTarget}
+            oninput={e => tokenInput = e.target.value} />
+          <button disabled={busy || !accountTarget || !tokenInput} onclick={signIn}>Sign in</button>
+        </section>
+      </div>
+    </div>
+    <div hidden={!leaving}>
+      <p class="heading">{leaving === 'server' ? 'Sign out on this server?' : 'Disconnect from this server?'}</p>
+      <p>{caption(profileView?.user?.username || profileView?.user?.id || 'Current session')}</p>
+      <p>Unsaved drafts, selected files and local history will be cleared. Server conversations stay saved.</p>
+      <section>
+        <button onclick={() => leaving = ''}>Keep session</button>
+        <button onclick={leaveAccount}>{leaving === 'server' ? 'Sign out now' : 'Disconnect now'}</button>
+      </section>
+    </div>
   </div>
   <div class="workspace" hidden={!modelsOpen}>
     <section class="toolbar">
@@ -1382,7 +1604,7 @@
       <ModelCard item={modelView.items[1]} number="2" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
       <ModelCard item={modelView.items[2]} number="3" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
       <ModelCard item={modelView.items[3]} number="4" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
-      <p class="hint">{tokenSession ? 'Read-only token session' : modelHint ||
+      <p class="hint">{viewOnly ? accessHint : modelHint ||
         'Open a model to check its providers, start a chat or save a new default.'}</p>
     </div>
     <div class="workspace" hidden={!detail || !!replacement}>
@@ -1392,11 +1614,11 @@
       <p class="hint">{providerLabel(detail, savedSettings) +
         (detail && detail.id === savedSettings?.activeModel ? '    Profile default' : '')}</p>
       <section>
-        <button disabled={busy || tokenSession || !detail} onclick={chooseModel}>Choose model</button>
-        <button disabled={busy || tokenSession || unconfirmedDefault || !detail} onclick={() => start(detail.id)}>Start chat</button>
+        <button disabled={busy || viewOnly || !detail} onclick={chooseModel}>Choose model</button>
+        <button disabled={busy || viewOnly || unconfirmedDefault || !detail} onclick={() => start(detail.id)}>Start chat</button>
         <button disabled={!canReplace} onclick={askReplacement}>Replace model</button>
       </section>
-      <p class="hint">{tokenSession ? 'Read-only token session' :
+      <p class="hint">{viewOnly ? accessHint :
         'Choose model saves your profile default. Start chat uses this model for one new conversation.'}</p>
       <p class="hint">{modelHint || 'Replacement is available only when the current conversation model is unavailable.'}</p>
       <textarea readonly aria-label="Model details" value={modelDescription(detail, savedSettings)}></textarea>
@@ -1424,7 +1646,7 @@
       <p class="heading">{caption(conversation?.title) || 'No conversation selected'}</p>
       <section>
         <button onclick={askShare} disabled={!canShare}>Share chat</button>
-        <p class="hint">{tokenSession ? 'Read-only token session' : canShare ? 'You can review what will be shared first.' : 'Select a finished, editable conversation to share.'}</p>
+        <p class="hint">{viewOnly ? accessHint : canShare ? 'You can review what will be shared first.' : 'Select a finished, editable conversation to share.'}</p>
       </section>
       <p class="heading">Open a shared conversation</p>
       <p class="hint">Enter a link or a seven-character ID from the connected server.</p>
@@ -1472,9 +1694,9 @@
       </section>
       <Alternatives message={publicTurn} alternatives={publicSiblings} loading={busy} onshowAlternateMsg={e => publicBranch(e.id)} />
       <section>
-        <button onclick={importLink} disabled={busy || tokenSession}>Import chat</button>
+        <button onclick={importLink} disabled={busy || viewOnly}>Import chat</button>
         <button onclick={() => sharePanel(true)} disabled={busy}>Open another</button>
-        <p class="hint">{tokenSession ? 'Read-only token session' : caption(shared?.chat.model)}</p>
+        <p class="hint">{viewOnly ? accessHint : caption(shared?.chat.model)}</p>
       </section>
     </div>
   </div>
@@ -1482,7 +1704,7 @@
     <section class="toolbar">
       <p class="heading">Conversation history</p>
       <button disabled={busy || !!confirmation} onclick={() => reloadHistory()}>Refresh history</button>
-      <button disabled={busy || !!confirmation || !!messageHits || tokenSession || !historyRows?.length} onclick={askDeleteAll}>Delete all</button>
+      <button disabled={busy || !!confirmation || !!messageHits || viewOnly || !historyRows?.length} onclick={askDeleteAll}>Delete all</button>
       <button disabled={!!confirmation} onclick={busy ? cancel : closeHistory}>{busy ? 'Cancel' : 'Back to chat'}</button>
     </section>
     <p class="hint">{status}</p>
@@ -1504,14 +1726,14 @@
         <button disabled={busy || historyView.first >= historyView.last}
           onclick={() => historyOffset = historyView.first + rowsPerPage}>Next page</button>
       </section>
-      <HistoryRow item={historyView.items[0]} number="1" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[1]} number="2" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[2]} number="3" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[3]} number="4" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[4]} number="5" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[5]} number="6" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[0]} number="1" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[1]} number="2" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[2]} number="3" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[3]} number="4" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[4]} number="5" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[5]} number="6" {current} {busy} messages={!!messageHits} readOnly={viewOnly} open={openRow} remove={askDelete} />
       <p class="hint">{messageHits ? 'Open a message to see its branch. Editing the search text returns to title filtering.' :
-        (tokenSession ? 'Read-only token session. ' : 'Delete all covers the entire history. ') +
+        (viewOnly ? accessHint + '. ' : 'Delete all covers the entire history. ') +
         'Message search reads every chat. Your query stays on this device.'}</p>
     </div>
     <div hidden={!confirmation}>

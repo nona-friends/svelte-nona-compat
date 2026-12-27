@@ -240,6 +240,34 @@ arguments and restricts previews to two visible text outputs per call.
 Treat these previews as sensitive. Filtering common credential patterns
 cannot guarantee that arbitrary tool output is safe to share.
 
+### Account
+
+Choose **Account** to see the server address, deployment name, profile
+and permissions. **Reload account** checks the current identity. **Connect**
+also checks the session before restoring a draft. Guests on deployments
+that require login can browse accessible data. Public guest deployments
+can also allow new chats. A changed identity clears local session data.
+
+![Account panel with a disposable profile and a masked token](../docs/account.png)
+
+**Sign in** checks an access token and opens the first available conversation.
+The existing chat and draft stay in place if this fails. A successful switch
+clears the previous drafts and selected attachments. Verify the server address
+before entering a token. The [pinned server](https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/server/auth.ts#L510-L555)
+expects an existing Chat UI profile and a Hugging Face token with write
+permission. **Only use a trusted deployment. It receives the full token.**
+The desktop client restricts bearer requests to reads under `/api/`.
+Sending a message requires a writable Chat UI session. The browser login
+address is informational. Browser OIDC sign-in uses a separate session.
+
+**Disconnect** clears this client's session locally, including drafts and
+selected attachments. **Sign out** also asks the server to end the Chat UI
+session after checking the profile again. Neither action revokes a token or
+signs out of an external identity provider. If the result is uncertain,
+the client drops its local session and leaves server verification to you.
+It never repeats the sign-out request automatically. The account panel is
+disabled in trace mode.
+
 ### Sessions and limits
 
 Guest access depends on the deployment. For an existing session, supply
@@ -254,7 +282,7 @@ The synthetic test server keeps the same guest history for both launches.
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit. Complete conversation
 reads and streams have a 32 MiB limit. Operations time out after two minutes,
-with a fresh timeout per chat during search. Full sign-in, rich content,
+with a fresh timeout per chat during search. Integrated OIDC login, rich content,
 file previews and custom tool servers are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.

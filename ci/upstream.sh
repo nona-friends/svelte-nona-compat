@@ -69,6 +69,35 @@ export NODE_ENV=production
 (cd out/chat-ui && exec node server.js) >"$dir/server.log" 2>&1 &
 server=$!
 ready "$PUBLIC_ORIGIN/api/v2/models" "$server" 90
+# This job has the verified Chat UI checkout instead of client/upstream.
+# Stage the real client modules against that checkout for Node 24's TS loader.
+(
+  stage=$(mktemp -d "$dir/account.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  cp client/*.js "$stage/"
+  ln -s "$PWD/out/chat-ui" "$stage/upstream"
+  cd "$stage"
+  timeout 15 env -i PATH="$PATH" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { createClient } from './api.js'
+
+const guest = createClient('http://127.0.0.1:5199')
+const access = await guest.sessionAccess(AbortSignal.timeout(10000))
+assert.deepEqual(access, { user: null, loginRequired: false })
+const info = await guest.accountInfo(AbortSignal.timeout(10000))
+guest.disconnect()
+assert.ok(info.user === null, 'Expected an anonymous session')
+assert.equal(info.appName, 'ChatUI')
+assert.equal(info.loginUrl, '')
+for (const field of ['huggingChat', 'loginEnabled', 'isAdmin', 'readOnly', 'canSignOut', 'traceDatasetPush']) {
+  assert.equal(info[field], false, field)
+}
+assert.equal(info.taskModelId, null) // LLM_SUMMARIZATION is off even with TASK_MODEL set.
+assert.equal(info.slackMcpSync, null)
+assert.deepEqual(info.mlAssistantModels, [])
+console.log('PASS Chat UI guest accountInfo, deployment flags and anonymous permissions')
+NODE
+) | tee "$dir/account.txt"
 timeout -k 5 240 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/live-gtk.sh
 kill -0 "$mcp"
 grep -Fq 'PASS upstream MCP tools/call' "$dir/mcp.log"

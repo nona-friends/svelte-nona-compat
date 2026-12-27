@@ -12,10 +12,10 @@ function label(node) {
 
 function properties(node, kind) {
   const p = node.props
-  if (kind === 'entry' || kind === 'textview') {
+  if (kind === 'entry' || kind === 'password' || kind === 'textview') {
     const field = { text: p.value ?? '', accessibleName: p['aria-label'] ?? '',
       width: 'fill', height: 40, enabled: !(node.disabled || p.disabled) }
-    if (kind === 'entry') return field
+    if (kind !== 'textview') return field
     return { ...field, editable: !p.readonly, wrap: true, height: p.readonly ? 'fill' : 72 }
   }
   if (kind === 'button') {
@@ -60,7 +60,8 @@ export function scene(gui, options) {
   })
 
   function sync(node, seen) {
-    const kind = node.type === 'div' && (node.props.class || '').split(' ').includes('flex') ? 'row' : roles[node.type]
+    const kind = node.type === 'input' && node.props.type === 'password' ? 'password' :
+      node.type === 'div' && (node.props.class || '').split(' ').includes('flex') ? 'row' : roles[node.type]
     if (typeof kind !== 'string') throw new Error('Unsupported element ' + node.type)
     const props = properties(node, kind)
     if (node === root) {
@@ -84,7 +85,7 @@ export function scene(gui, options) {
           dispatch(() => node.props.onClick())
         }
       })
-      if (kind === 'entry' || (kind === 'textview' && props.editable)) {
+      if (kind === 'entry' || kind === 'password' || (kind === 'textview' && props.editable)) {
         const stopInput = widget.on('input', event => {
           if (closed || node.widget !== widget || !node.previous.enabled) return
           node.previous.text = event.text
@@ -120,9 +121,9 @@ export function scene(gui, options) {
 
   function report() {
     const line = text => text.replace(/[\r\n]/g, ' ')
-    console.log('VIEW ' + live.filter(n => n.previous.text).map(n => line(n.previous.text)).join('|'))
+    console.log('VIEW ' + live.filter(n => n.kind !== 'password' && n.previous.text).map(n => line(n.previous.text)).join('|'))
     for (const n of live) {
-      const field = n.kind === 'entry' || (n.kind === 'textview' && n.previous.editable)
+      const field = n.kind === 'entry' || n.kind === 'password' || (n.kind === 'textview' && n.previous.editable)
       if (n.kind !== 'button' && !field && n.kind !== 'textview') continue
       const b = n.widget.bounds
       console.log('CONTROL ' + Math.round(b.x + b.width / 2) + ' ' +

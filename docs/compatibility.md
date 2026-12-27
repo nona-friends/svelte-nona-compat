@@ -16,6 +16,18 @@ question out of the actual text view with trace disabled. It also exercises
 rename, case-insensitive title search, empty results, draft restoration
 and HTTP 503 recovery. Search filters titles locally across history pages.
 
+**Account, partial.** The [native panel](account.png) shows deployment
+information, identity and effective admin status. The [GTK check](../ci/account.sh)
+uses [disposable accounts](../ci/accounts.py) on loopback. It reads the draft
+after a failed token check, switches identities with the same conversation
+ID and verifies a clean draft. It exercises local disconnect, cancellation,
+a refused logout, an uncertain logout, an expired profile on first panel open,
+confirmed logout and a guest reconnect. [API tests](../client/account.test.mjs)
+check the user and feature contracts, bearer restrictions, malformed data
+and logout redirection. The [hosted check](../ci/upstream.sh) also targets
+the pinned server's guest endpoints. Its outcome is pending. Browser OIDC,
+return paths, identity provider state and signed-in upstream tests remain open.
+
 **Message search.** The [GTK check](../ci/search.sh) scans nine chats on
 two overlapping pages. It opens the seventh hit in an earlier branch, checks
 the exact transcript and draft, and reads text around a match after 15,000

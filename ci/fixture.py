@@ -1,4 +1,5 @@
 """Exercise the pinned Chat UI wire contracts over real HTTP with synthetic data."""
+import accounts
 import base64
 import hashlib
 import io
@@ -253,6 +254,8 @@ def archive():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
+        if (tmp / 'start-account').exists():
+            return
         print(self.command, self.path, fmt % args)
 
     def reply(self, obj, status=200, init=None):
@@ -477,10 +480,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global session_opened, settling
+        if (tmp / 'start-account').exists():
+            return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         path = self.path
         cookie = self.headers.get('Cookie')
         listing = prefix + '/api/v2/conversations'
         start_search = tmp / 'start-search'
+        if path == prefix + '/api/v2/feature-flags':
+            return self.reply(dict(json=dict(loginEnabled=False, isAdmin=cookie == download_accounts['admin'],
+                                             enableAssistants=False, transcriptionEnabled=False,
+                                             taskModelId=None, mlAssistantModels=[], slackMcpSync=None,
+                                             traceDatasetPush=False)))
         if not cookie and path == listing + '?p=0' and start_search.exists():
             start_search.unlink()
             return self.search_get(listing, True)
@@ -618,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
         if cookie in download_accounts.values():
             if path == prefix + '/api/v2/user':
                 return self.reply(dict(json=dict(id='f' * 24, username='Reader',
-                                                 isAdmin=cookie == download_accounts['admin'])))
+                                                 isAdmin=cookie == download_accounts['admin'], isEarlyAccess=False)))
             if path == prefix + '/api/v2/conversations/' + ids[0]:
                 return self.reply(dict(json=saved_chat))
             if path == prefix + '/api/v2/conversations/' + ids[0] + '/export':
@@ -652,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({}, 404)
 
     def do_DELETE(self):
+        if (tmp / 'start-account').exists():
+            return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         if self.headers.get('Cookie') != history_account or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         assert int(self.headers.get('Content-Length', 0)) == 0
@@ -683,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(dict(json=dict(success=True)))
 
     def do_PATCH(self):
+        if (tmp / 'start-account').exists():
+            return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         if self.headers.get('Cookie') == models_account:
             if self.headers.get('Origin') != origin:
                 return self.reply({}, 403)
@@ -716,6 +730,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global stream_id, settling, settings_writes
+        if (tmp / 'start-account').exists():
+            return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         cookie = self.headers.get('Cookie')
         if cookie in share_histories:
             return self.sharing_post(cookie)
