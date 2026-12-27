@@ -4,8 +4,9 @@
   import { createClient, messagePath } from './api.js'
   import { caption, chunk, chunkSize } from './display.js'
   import { isConversationGenerationActive } from './upstream/src/lib/utils/generationState.ts'
+  import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
 
-  let { endpoint = '', credentials = {}, testSession = false } = $props()
+  let { endpoint = '', credentials = {}, testSession = false, chooseFile } = $props()
   let server = $state(endpoint)
   let connected = $state(false)
   let busy = $state(false)
@@ -20,6 +21,14 @@
   let path = $state.raw([])
   let cursor = $state(0)
   let draft = $state('')
+  let files = $state.raw([])
+  let editFiles = $state.raw([])
+  let attachments = $derived(editing ? editFiles : files)
+  // The server places new uploads before stored references. Keep selection
+  // order separately so Remove last still undoes the user's last addition.
+  let uploadOrder = $derived([...attachments.filter(f => f.type === 'base64'),
+    ...attachments.filter(f => f.type === 'hash')])
+  let choosing = $state(false)
   let title = $state('')
   let filter = $state('')
   let edit = $state(null)
@@ -37,7 +46,7 @@
   let siblings = $derived(path[cursor - 1]?.children ?? [message.id])
   let text = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), generating))
   let canBranch = $derived(message.from === 'assistant' || (message.from === 'user' &&
-    !message.files?.length && message.content.length <= 65535 && !message.content.includes('\0') &&
+    reusable(message.files) && message.content.length <= 65535 && !message.content.includes('\0') &&
     message.content.isWellFormed()))
   let last = $derived(Math.max(0, Math.ceil(text.length / chunkSize) - 1))
   let part = $derived(Math.max(0, last - offset))
@@ -46,6 +55,7 @@
   let session = null
   let request = null
   let scope = ''
+  let draftScope = ''
   let generation = null
 
   function running(chat) {
@@ -64,7 +74,9 @@
   function transcript(messages, stream) {
     const body = messages.filter(m => m.from !== 'system').map(m => {
       const who = m.from === 'user' ? 'You' : m.from === 'assistant' ? 'Assistant' : m.from
-      return who + '\n' + String(m.content ?? '')
+      const list = Array.isArray(m.files) ? m.files.slice(0, 100) : []
+      return who + '\n' + String(m.content ?? '') +
+        list.map(f => '\nAttachment · ' + (caption(f?.name) || 'File')).join('')
     }).join('\n\n')
     return body + stream
   }
@@ -155,8 +167,8 @@
 
   function remember() {
     if (!conversation) return
-    const key = scope + '/' + conversation.id
-    saveComposerDraft(key, { draft, files: [], paperQuotes: [], dashboardViews: [] })
+    const key = draftScope + '/' + conversation.id
+    saveComposerDraft(key, { draft, files, paperQuotes: [], dashboardViews: [] })
     selections.set(key, { selected: path[cursor]?.id, leaf: path.at(-1)?.id })
   }
   function install(next, selected, leaf) {
@@ -173,14 +185,17 @@
     path = chain
     cursor = index
     edit = null
+    editFiles = []
     truncateAt = -1
     offset = 0
     generating = ''
-    draft = next ? takeComposerDraft(scope + '/' + next.id).draft : ''
+    const restored = next ? takeComposerDraft(draftScope + '/' + next.id) : { draft: '', files: [] }
+    draft = restored.draft
+    files = restored.files
   }
   function show(next, index) {
     remember()
-    const selection = next && selections.get(scope + '/' + next.id)
+    const selection = next && selections.get(draftScope + '/' + next.id)
     const leaf = next?.messages.find(m => m.id === selection?.leaf)
     install(next, selection?.selected, leaf?.id)
     position = index
@@ -206,6 +221,7 @@
       if (!active()) return
       remember()
       conversation = null
+      if (client !== session) draftScope = process.getBuiltinModule('node:crypto').randomUUID()
       scope = url
       session = client
       history = listing.conversations
@@ -332,12 +348,40 @@
   function branchAction() {
     if (editing) {
       edit = null
+      editFiles = []
       status = stale ? 'Original draft restored. Refresh before retrying.' : 'Edit cancelled. Original draft restored.'
     } else if (message.from === 'user') {
       edit = message.content
+      editFiles = message.files ?? []
       status = 'Edit the message below. Sending creates a new branch.'
     } else {
       send(true)
+    }
+  }
+
+  function setAttachments(next) {
+    if (editing) editFiles = next
+    else files = next
+  }
+  async function attach() {
+    if (busy || !conversation || readOnly || attachments.length >= maxFiles) return
+    choosing = true
+    busy = true
+    status = 'Choose a text document or supported image up to 1 MiB.'
+    try {
+      const local = await chooseFile({ title: 'Attach a file' })
+      if (!local) {
+        status = 'File selection cancelled'
+        return
+      }
+      const file = snapshot(local, models.find(m => m.id === conversation.model))
+      setAttachments([...attachments, file])
+      status = 'Attached ' + file.name + ' · Send to upload'
+    } catch (error) {
+      status = error.code === 'CHAT_ATTACHMENT' ? error.message : 'Could not open this file.'
+    } finally {
+      choosing = false
+      busy = false
     }
   }
 
@@ -345,6 +389,10 @@
     const inputs = retryAssistant ? undefined : (edit ?? draft)
     if ((!retryAssistant && !inputs.trim()) || !conversation || readOnly || busy || generating || waiting) return
     const retry = retryAssistant || editing
+    if (!retryAssistant && !fitsModel(attachments, models.find(m => m.id === conversation.model))) {
+      status = 'Remove unsupported images before sending to this model.'
+      return
+    }
     const id = conversation.id
     const parent = retry ? message.id : path.at(-1)?.id
     run('Generating…', async (signal, active) => {
@@ -355,7 +403,8 @@
       offset = 0
       const generationId = process.getBuiltinModule('node:crypto').randomUUID()
       generation = { id, generationId, seenContentLength: 0 }
-      const result = await session.send(id, { inputs, id: parent, generationId, is_retry: retry }, update => {
+      const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder }
+      const result = await session.send(id, payload, update => {
         if (!active()) return
         if (update.type === 'stream') tokens += update.token
         if (update.type === 'finalAnswer') tokens = update.text
@@ -365,14 +414,16 @@
       if (!active()) return
       generation = null
       generating = prefix + result.text
-      if (!retry) draft = ''
+      if (!retry) { draft = ''; files = [] }
       edit = null
       // The server owns message IDs. Refresh before allowing another turn.
       const saved = await session.get(id, signal)
       if (!active()) return
       const savedDraft = draft
+      const savedFiles = files
       install(saved)
       draft = savedDraft
+      files = savedFiles
       status = result.interrupted ? 'Generation interrupted' : 'Reply received'
     })
   }
@@ -383,7 +434,7 @@
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
     <button class="compact" onclick={connect} disabled={navigating || !server.trim()}>Connect</button>
-    <button class="compact" onclick={cancel} disabled={!busy}>Cancel</button>
+    <button class="compact" onclick={cancel} disabled={!busy || choosing}>Cancel</button>
   </section>
   <p class="hint">{status}</p>
   <section>
@@ -391,6 +442,9 @@
     <button class="compact" onclick={() => move(1)} disabled={navigating || (!more && position + 1 >= history.length)}>Older chat</button>
     <button class="compact" onclick={() => move(0)} disabled={navigating || !conversation}>Refresh</button>
     <p>{connected ? (filter ? 'Results' : 'Page ' + (page + 1)) + '   ·   ' + (position + 1) + ' of ' + history.length : 'Disconnected'}</p>
+    <button class="compact" onclick={() => { setAttachments(attachments.slice(0, -1)); status = 'Last attachment removed' }}
+      disabled={busy || !attachments.length}>Remove last</button>
+    <button class="compact" onclick={attach} disabled={busy || !conversation || readOnly || attachments.length >= maxFiles}>Attach file</button>
   </section>
   <section>
     <input aria-label="Conversation title" value={title} disabled={!connected || navigating}
@@ -403,7 +457,8 @@
     </button>
   </section>
   <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
-  <p class="hint">{caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
+  <p class="hint">{attachments.length ? 'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
+    : caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
   <textarea readonly aria-label="Conversation" value={displayed}></textarea>
   <section>
     <button class="compact" onclick={() => offset = offset + 1} disabled={part === 0}>Earlier text</button>

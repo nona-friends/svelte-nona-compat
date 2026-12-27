@@ -157,5 +157,9 @@ export function scene(gui, options) {
     return { unmount }
   }
 
-  return { root, commit, open }
+  function chooseFile(options) {
+    if (!opened || closed) throw new Error('File selection requires an open window')
+    return win.chooseFile(options)
+  }
+  return { root, commit, open, chooseFile }
 }

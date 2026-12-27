@@ -2,7 +2,7 @@
 # Set a sentinel first so a missed Ctrl+C cannot return a previous transcript.
 read_transcript() {
   printf '%s' '__empty_selection__' | xclip -selection clipboard -in
-  xdotool mousemove --window "$wid" 240 300 click 1
+  xdotool mousemove --window "$wid" 240 330 click 1
   xdotool key --clearmodifiers ctrl+a ctrl+c
   sleep .10
   timeout 2 xclip -selection clipboard -out

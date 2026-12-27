@@ -15,7 +15,7 @@
     "prepare:client": "node client/fetch.mjs",
     "build": "node build.mjs",
     "test:consumer": "node ci/consumer.mjs",
-    "test": "npm run build && node out/probe.js && node client/api.test.mjs"
+    "test": "npm run build && node out/probe.js && node client/api.test.mjs && node client/attachments.test.mjs"
   },
   "dependencies": {
     "acorn": "8.19.2",

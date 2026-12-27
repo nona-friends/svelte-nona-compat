@@ -4,6 +4,7 @@ set -euo pipefail
 source ci/window.sh
 dir=out/upstream
 mkdir "$dir/frames"
+tmp=$(mktemp -d)
 openbox >"$dir/openbox.log" 2>&1 &
 wm=$!
 pid=''
@@ -16,6 +17,8 @@ cleanup() {
       wait "$process" 2>/dev/null || true
     fi
   done
+  rm -f -- "$tmp/note.txt"
+  rmdir -- "$tmp"
 }
 trap cleanup EXIT
 timeout 8 bash -c 'until xdotool get_desktop >/dev/null 2>&1; do sleep .05; done'
@@ -34,8 +37,8 @@ copy_final() {
 from pathlib import Path
 import sys
 root = Path(sys.argv[1])
-reply = (root / (sys.argv[2] + ".txt")).read_text().partition("\nAssistant\n")[2].strip()
-raise SystemExit(not reply or reply != (root / "answer.txt").read_text().strip())
+question, _, reply = (root / (sys.argv[2] + ".txt")).read_text().partition("\n\nAssistant\n")
+raise SystemExit("Attachment · note.txt" not in question or reply.strip() != (root / "answer.txt").read_text().strip())
 PY
     then
       scrot -o "$dir/$1.png"
@@ -74,6 +77,8 @@ PY
 done
 [[ $created == true ]]
 sleep .3
+printf '%s\n%s' 'Colors: red, green and blue.' 'Café · 🐝' >"$tmp/note.txt"
+select_attachment "$tmp/note.txt"
 press_at 470 640
 xdotool type --clearmodifiers --delay 25 -- "$PROMPT"
 press_at 98 701
@@ -88,6 +93,8 @@ copy_final generated
 # Allow the server to commit the last event and the client to re-fetch.
 sleep 1
 close_client
+# The restarted client must recover the attachment from the server alone.
+mv -- "$tmp/note.txt" "$dir/note.txt"
 open_client "$base" "$dir/second.log"
 copy_final restarted
 close_client

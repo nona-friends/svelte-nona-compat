@@ -5,6 +5,7 @@ import { withScene } from './host.js'
 export function mount(gui, Component, options = {}) {
   const { props = {}, ...windowOptions } = options
   const host = scene(gui, windowOptions)
+  const componentProps = typeof props === 'function' ? props({ chooseFile: host.chooseFile }) : props
   let pending = false
   let active = false
   function invalidate() {
@@ -17,7 +18,7 @@ export function mount(gui, Component, options = {}) {
     })
   }
   const destroy = withScene(invalidate, () =>
-    effect_root(() => Component({ type: '#root', parent: host.root }, props)))
+    effect_root(() => Component({ type: '#root', parent: host.root }, componentProps)))
   flush()
   active = true
   return host.open(fn => {

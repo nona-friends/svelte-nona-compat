@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 const revision = "d5bc26d235f2f4c887d401201557d997830e82cf";
 const remote = "https://raw.githubusercontent.com/huggingface/chat-ui/" + revision + "/";
 const pins = {
+    "src/lib/constants/mime.ts": "b3d3012d92c5eca51e449eb2b1262f5a5dafb5ae803143fbf7863339efa9b112",
     "src/lib/utils/generationState.ts": "dbe6baeac4e36b77302fcfe0e4d19bd05ed27c7639e3ee909800f490e092c79c",
     "src/lib/types/MessageUpdate.ts": "e2b0ed59c72a407ea99da7838457309469b185cfd5036223356f07409b93ab99",
     "LICENSE": "79a690466d619ec16e3b05dea75fc591c3f4b767394ffc24389927cf38717f65",

@@ -1,4 +1,5 @@
 base=$(cat "$tmp/url")
+source ci/window.sh
 nonce=$(cat "$tmp/nonce")
 launch live --server "$base"
 click 'Connect'
@@ -20,6 +21,20 @@ click 'Next model'
 expect 'local/second'
 click 'New chat'
 expect 'Fresh thread'
+printf 'Small document · Казань 🐝' >"$tmp/note.txt"
+after=$(wc -l <"$events")
+select_attachment "$tmp/note.txt"
+expect 'To send (1) · note.txt'
+click 'Remove last'
+expect 'Last attachment removed'
+after=$(wc -l <"$events")
+select_attachment "$tmp/note.txt"
+expect 'To send (1) · note.txt'
+click 'Newer chat'
+expect 'Yesterday at the lighthouse'
+click 'Older chat'
+expect 'To send (1) · note.txt'
+printf 'Changed after selection' >"$tmp/note.txt"
 input 'Hello server' 'Message'
 click 'Send message'
 expect 'Café 🐝'
@@ -27,6 +42,8 @@ expect 'Generating'
 touch "$tmp/stream-visible"
 expect 'Reply received'
 expect "Café 🐝 from $nonce"
+expect 'Attachment · note.txt'
+grep -Fq 'PASS attachment snapshot' "$log/fixture.log"
 capture reply
 input 'Fail here' 'Message'
 click 'Send message'
@@ -77,6 +94,8 @@ input 'Edited question' 'Message'
 click 'Send as branch'
 expect 'Reply received'
 expect "Branch reply $nonce"
+expect 'Attachment · note.txt'
+grep -Fq 'PASS saved attachment reference' "$log/fixture.log"
 expect 'Pause here'
 capture edited
 click 'Previous'
@@ -92,7 +111,6 @@ close_app
 
 # The fixture now refuses an anonymous login. Open the production client
 # without trace and restore its guest identity using the supported cookie input.
-source ci/window.sh
 unset NONA_CHAT_TOKEN
 export NONA_CHAT_COOKIE="guest=$nonce"
 touch "$tmp/restart"
@@ -102,6 +120,7 @@ press_at 216 129
 wait_for_text 'Yesterday at the lighthouse'
 press_at 216 129
 wait_for_text "Branch reply $nonce"
+grep -Fq 'Attachment · note.txt' "$log/copied.txt"
 press_at 98 579
 wait_for_text "Second reply $nonce"
 press_at 484 535

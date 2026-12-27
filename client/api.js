@@ -1,4 +1,5 @@
 import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
+import { fileParts } from './attachments.js'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -423,8 +424,10 @@ export function createClient(base, options = {}) {
       // JSON.stringify escapes line breaks, so a value cannot inject a second
       // multipart delimiter. Nona fetch accepts string or byte bodies only.
       const boundary = '----NonaChatUI' + crypto.randomUUID().replaceAll('-', '')
+      const files = payload.files ?? []
+      requireShape(payload.inputs !== undefined || !files.length, 'No files on assistant retry')
       const body = '--' + boundary + '\r\nContent-Disposition: form-data; name="data"\r\n\r\n' +
-        data + '\r\n--' + boundary + '--\r\n'
+        data + '\r\n' + fileParts(files, boundary, retry) + '--' + boundary + '--\r\n'
       const stream = updates(onEvent, signal)
       await request('/conversation/' + id, signal, {
         method: 'POST', body, type: 'multipart/form-data; boundary=' + boundary, onChunk: stream.push

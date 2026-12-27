@@ -1,4 +1,6 @@
 """Exercise the pinned Chat UI wire contracts over real HTTP with synthetic data."""
+import base64
+import hashlib
 import json
 import re
 import sys
@@ -127,6 +129,22 @@ class Handler(BaseHTTPRequestHandler):
         fields = {p.get_param('name', header='content-disposition'): p.get_payload(decode=True)
                   for p in form.iter_parts()}
         data = json.loads(fields['data'])
+        files = [part for part in form.iter_parts() if part.get_param('name', header='content-disposition') == 'files']
+        note = 'Small document · Казань 🐝'.encode()
+        digest = hashlib.sha256(note).hexdigest()
+        saved = [dict(type='hash', name='note.txt', mime='text/plain', value=digest)]
+        if data.get('inputs') in ('Hello server', 'Edited question'):
+            assert len(files) == 1 and files[0].get_content_type() == 'text/plain'
+            if data['is_retry']:
+                assert files[0].get_filename() == 'hash;note.txt'
+                assert files[0].get_payload(decode=True) == digest.encode()
+                print('PASS saved attachment reference')
+            else:
+                assert files[0].get_filename() == 'base64;note.txt'
+                assert base64.b64decode(files[0].get_payload(decode=True), validate=True) == note
+                print('PASS attachment snapshot')
+        else:
+            assert not files
         current = chats[ids[2]]
         assert str(uuid.UUID(data['generationId'])) == data['generationId']
         if data.get('inputs') == 'Fail here':
@@ -144,6 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 assert data['id'] == original['id'] and data['inputs'] == 'Edited question'
                 parent = add(current, current['rootMessageId'], 'user', data['inputs'])
+                current['messages'][-1]['files'] = saved
                 answer = 'Branch reply ' + nonce
                 print('PASS edit selected user')
             add(current, parent, 'assistant', answer)
@@ -171,6 +190,7 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(.05)
         answer = 'Café 🐝 from ' + nonce
         sent = add(current, data['id'], 'user', data['inputs'])
+        current['messages'][-1]['files'] = saved
         add(current, sent, 'assistant', answer)
         self.wfile.write(json.dumps(dict(type='finalAnswer', text=answer, interrupted=False),
                                     ensure_ascii=False).encode() + b'\n')

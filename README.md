@@ -3,8 +3,8 @@
 This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
 Connect to a Chat UI deployment, find and rename conversations, edit a question,
-retry an answer, switch branches or start a new chat. The [compatibility matrix](docs/compatibility.md)
-tracks the remaining work, including login, uploads, tools and model configuration.
+retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
+tracks the remaining work, including login, file previews, tools and model configuration.
 
 ![The GTK client after editing a question and receiving a new branch](docs/edited.png)
 
@@ -14,8 +14,15 @@ session cookie, model, parent and stop point. It waits for GTK to show the
 first token before finishing the reply. It checks HTTP 503 recovery, a
 rename and both forms of branch creation. After a restart it reads the new
 branch, the retry and the original reply from the native text view.
-The service uses synthetic
-data. Actual model inference and the upstream deployment need separate verification.
+It also chooses a UTF-8 document in GTK, changes the source file and verifies
+that the original bytes and saved attachment reference reach the service.
+This service uses synthetic data. Actual model inference and the upstream
+deployment need separate verification.
+
+To expose the GTK file picker in a Svelte component, pass a props factory
+to `mount`, for example `props: ({ chooseFile }) => ({ chooseFile })`.
+In a button handler, `await chooseFile({ title: 'Open a document' })`
+returns a local path or `null` on dismissal. A plain props object still works.
 
 ## Earlier offline check
 

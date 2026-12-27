@@ -16,6 +16,13 @@ question out of the actual text view with trace disabled. It also exercises
 rename, case-insensitive title search, empty results, draft restoration
 and HTTP 503 recovery. Search filters titles locally across history pages.
 Message body search remains open.
+The GTK scenario selects a local UTF-8 document, removes it, attaches it
+again, switches chats and overwrites the file before sending. The service
+checks the original multipart bytes and requires a hash reference when
+editing the question. The restarted process displays the saved filename.
+[Attachment tests](../client/attachments.test.mjs) also cover the model's
+image permissions, metadata validation and multipart encoding. File download,
+preview, drag and drop, full size limits and visual model inference remain open.
 The [API tests](../client/api.test.mjs) also check error handling and malformed
 branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
@@ -30,6 +37,8 @@ from a fixed revision after checking the weight digest. Its model output is
 decoded independently from generated token IDs. [The comparison](../ci/compare.py)
 requires a prefix copied during generation, the full reply in GTK before and
 after relaunch and matching messages retrieved from the Chat UI API.
+It also checks the UTF-8 document in the model input, the saved hash and
+the original bytes retrieved through the authenticated output route.
 This is a test specification. Check the run on the exact PR commit for its
 outcome. The model and server are test dependencies and stay out of the archive.
 

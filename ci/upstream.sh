@@ -12,6 +12,8 @@ export HOST=127.0.0.1 PORT=5199 PUBLIC_ORIGIN=http://127.0.0.1:5199
 export PUBLIC_APP_ASSETS=chatui PUBLIC_APP_NAME=ChatUI LOG_LEVEL=warn
 export MONGODB_URL=mongodb://127.0.0.1:8790 MONGODB_DB_NAME=nona_chat_ci MONGODB_DIRECT_CONNECTION=true
 export OPENAI_BASE_URL=http://127.0.0.1:8788/v1 OPENAI_API_KEY=local-test-only
+# Reserve the actual reply budget so Chat UI leaves room for the text attachment.
+export MODELS='[{"id":"HuggingFaceTB/SmolLM2-135M-Instruct","parameters":{"max_tokens":48}}]'
 export COOKIE_NAME=hf-chat COOKIE_SECURE=false COOKIE_SAMESITE=lax
 export ADMIN_CLI_LOGIN=false OPENID_CLIENT_ID='' ENABLE_CONFIG_MANAGER=false
 export MCP_SERVERS='[]' LLM_ROUTER_ROUTES_PATH='' LLM_ROUTER_ARCH_BASE_URL='' LLM_SUMMARIZATION=false

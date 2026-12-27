@@ -22,7 +22,23 @@ The address is a Chat UI application URL, separate from its model provider URL.
    the edited text against the selected message ID. **Cancel edit** restores
    the previous draft. For an assistant turn choose **Retry reply**.
    The earlier answers remain accessible through the branch picker.
-   Edits of messages with attached files are disabled.
+7. Choose **Attach file** to open the GTK chooser. The files to send appear
+   above the transcript. **Remove last** removes the most recent selection.
+   Switching conversations stores the draft and file contents in memory.
+
+### Attachments
+
+Select up to five regular files of up to 1 MiB each. UTF-8 text files may
+use `.txt`, `.md`, `.json`, `.csv`, `.xml`, `.log`, `.py`, `.js` or `.ts`.
+PNG and JPEG files require a model that advertises support. Use a simple
+filename without quotes, semicolons or path separators. The picker takes a
+snapshot. Later edits to the local file leave that snapshot unchanged.
+
+**Send message** uploads the selected contents and filenames to the connected
+server. A user edit keeps supported server files through their saved hashes.
+Use **Remove last** or **Attach file** to change the set for the new branch.
+An assistant retry uses the original question and leaves unsent files alone.
+Editing is disabled when the saved attachment references are incompatible.
 
 ### Sessions and limits
 
@@ -38,7 +54,7 @@ The synthetic test server keeps the same guest history for both launches.
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
 limit and operations time out after two minutes. Full sign-in, rich content,
-attachments, tools and full-text message search are still open.
+file downloads, tools and full-text message search are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 
@@ -73,6 +89,7 @@ Include that license with any distributed bundle containing the upstream code.
 | `utils/generationState.ts` and `types/MessageUpdate.ts` | Detect active assistant generations and wait for a cancelled turn to settle. |
 | `utils/tree/addSibling.ts` | Appends an alternative and updates the parent message's children. |
 | `stores/composerDrafts.ts` | Saves a draft on leaving a conversation and retrieves it on return. |
+| `constants/mime.ts` | Defines allowed text and image media types. |
 
 `App.svelte` supplies the sample messages and native layout. The build maps
 the two Carbon chevrons to local text components. The offline adapter

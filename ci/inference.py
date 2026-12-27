@@ -115,7 +115,10 @@ def complete(messages, emit, max_tokens):
     return answer, reason, len(tokens), len(pieces)
 
 
-def save_answer(answer):
+def save_completion(question, answer):
+    # Record what was actually tokenized. The GTK test independently checks
+    # the attachment wrapper against the bytes it put in the file chooser.
+    (output / "model-input.txt").write_bytes(question.encode("utf-8"))
     with NamedTemporaryFile(dir=output, delete=False) as temp:
         temp.write(answer.encode("utf-8"))
     os.replace(temp.name, output / "answer.txt")
@@ -161,7 +164,10 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, TypeError, ValueError, AttributeError):
             return self.reply(400, {"error": {"message": "Invalid text completion request"}})
 
-        receipt = stream and messages[-1] == {"role": "user", "content": PROMPT}
+        question = messages[-1]["content"]
+        receipt = stream and messages[-1]["role"] == "user" and (
+            question == PROMPT or question.endswith("\n\n" + PROMPT)
+        )
         info = {"id": "chatcmpl-" + uuid4().hex, "model": MODEL, "created": int(time.time())}
 
         def chunk(delta, reason=None):
@@ -187,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             if receipt:
-                save_answer(answer)
+                save_completion(question, answer)
                 print(f"Verified CPU generation: {generated} tokens, {parts} chunks", flush=True)
         except (BrokenPipeError, ConnectionResetError):
             return
