@@ -26,6 +26,7 @@ jobs:
           npm run prepare:client
           npm test
           npm run test:consumer
+          (cd out && sha256sum -c svelte-nona-compat-*.tgz.sha256)
           python3 -B ci/test_tools.py
           test -s out/client.js
       - uses: actions/checkout@v4
@@ -59,6 +60,15 @@ jobs:
           path: |
             out/client-linux-x64.tar.gz
             out/client-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: compat-package
+          path: |
+            out/svelte-nona-compat-*.tgz
+            out/svelte-nona-compat-*.tgz.sha256
           if-no-files-found: error
           retention-days: 7
 

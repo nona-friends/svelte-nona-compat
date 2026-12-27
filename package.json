@@ -15,7 +15,7 @@
     "prepare:client": "node client/fetch.mjs",
     "build": "node build.mjs",
     "test:consumer": "node ci/consumer.mjs",
-    "test": "npm run build && node out/probe.js && node client/api.test.mjs && node client/model-api.test.mjs && node client/models-view.test.mjs && node client/attachments.test.mjs && node client/tools.test.mjs && node client/tool-display.test.mjs && node client/settings.test.mjs && node client/downloads.test.mjs && node client/private-file.test.mjs"
+    "test": "npm run build && node out/probe.js && node client/api.test.mjs && node client/replay.test.mjs && node client/model-api.test.mjs && node client/models-view.test.mjs && node client/attachments.test.mjs && node client/tools.test.mjs && node client/tool-display.test.mjs && node client/settings.test.mjs && node client/downloads.test.mjs && node client/private-file.test.mjs"
   },
   "dependencies": {
     "acorn": "8.19.2",

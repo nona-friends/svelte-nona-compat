@@ -3,7 +3,9 @@
   import { saveComposerDraft, takeComposerDraft } from './upstream/src/lib/stores/composerDrafts.ts'
   import { createClient, messagePath } from './api.js'
   import { caption, chunk, chunkSize } from './display.js'
-  import { isConversationGenerationActive } from './upstream/src/lib/utils/generationState.ts'
+  import { isConversationGenerationActive, isTurnSubscribable, turnStateOf } from './upstream/src/lib/utils/generationState.ts'
+  import { reconnectBackoffMs } from './upstream/src/lib/utils/streamReconnect.ts'
+  import { recoverPost, replayMessage, replyStatus, settledReply, toolEvents } from './replay.js'
   import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
   import { supportsTools } from './tools.js'
   import { formatTools } from './tool-display.js'
@@ -51,14 +53,19 @@
   let navigating = $derived(busy || editing)
   let generating = $state('')
   let stale = $state(false)
-  let waiting = $derived(stale || running(conversation))
+  let subscription = $state.raw(null)
+  let replayRunning = $state(false)
+  let preview = $state.raw(null)
+  let waiting = $derived(stale || !!subscription || running(conversation) || !!replayTarget(conversation))
   let offset = $state(0)
   let locked = $derived(!!(credentials.token || credentials.cookie || testSession))
   let readOnly = $derived(!!credentials.token || !!conversation?.shared || !!conversation?.managedBy ||
     !!conversation?.slackThreadUrl || !!conversation?.automationRepoUrl || !!conversation?.mlAssistant)
+  let canStop = $derived(!busy && !readOnly && replayRunning && !!subscription &&
+    path.some(m => m.id === subscription.messageId))
   let message = $derived(path[cursor] ?? { id: '' })
   let siblings = $derived(path[cursor - 1]?.children ?? [message.id])
-  let savedText = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), toolDetails))
+  let savedText = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), toolDetails, preview))
   let streamTools = $derived(formatTools(liveTools, toolDetails))
   let text = $derived(savedText + generating + (streamTools ? '\n' + streamTools : ''))
   let canBranch = $derived(message.from === 'assistant' || (message.from === 'user' &&
@@ -370,6 +377,111 @@
     return isConversationGenerationActive(chat.messages)
   }
 
+  function replayTarget(chat) {
+    if (!chat || chat.shared || tokenSession) return
+    const last = chat.messages.findLast(m => m.from === 'assistant')
+    if (!last?.generationId || last.interrupted) return
+    // The state and message snapshots can be written in different commits.
+    const state = chat.turnState
+    if (state?.status && (!state.messageId || state.messageId === last.id)) {
+      if (['running', 'waiting', 'awaiting_input'].includes(state.status)) return last
+      const placeholder = state.status === 'done' && !last.content && !last.materializedSeq
+      return (placeholder || turnStateOf(last)) && isTurnSubscribable(last) ? last : undefined
+    }
+    return isTurnSubscribable(last) ? last : undefined
+  }
+
+  function detach() {
+    const previous = subscription
+    subscription = null
+    replayRunning = false
+    preview = null
+    previous?.controller.abort()
+  }
+
+  function httpStatus(code) {
+    return 'Chat UI HTTP ' + code + (code === 401 ? ' · Check your session.'
+      : code === 403 ? ' · Access denied.' : code === 429 ? ' · Rate limit reached.' : '')
+  }
+
+  // A second reader never owns the producer. Keep this subscription
+  // separate from foreground operations, including typing and navigation.
+  async function follow(chat) {
+    const turn = replayTarget(chat)
+    if (!turn || !session) return
+    const client = session
+    const controller = new AbortController()
+    const { signal } = controller
+    const task = { id: chat.id, messageId: turn.id, controller }
+    subscription = task
+    const active = () => subscription === task && session === client && conversation?.id === chat.id
+    replayRunning = running(chat)
+    function announce(text) {
+      if (!busy && !historyOpen && !filesOpen && !modelsOpen && !settingsOpen) status = text
+    }
+    const project = replayMessage(turn)
+    let pending, frame, timeout, failed = false
+    function flush() {
+      frame = undefined
+      if (active() && pending) preview = pending
+    }
+    try {
+      const end = await client.replay(chat.id, turn, update => {
+        if (!active()) return
+        if (update.type === 'status' && update.status === 'error') failed = true
+        if (update.type === 'turnState') {
+          replayRunning = update.state === 'running'
+          if (update.state === 'failed') failed = true
+          if (update.state === 'waiting') announce('Waiting for this turn to resume…')
+          if (update.state === 'awaiting_input') announce('Waiting for input in Chat UI…')
+          if (update.state === 'running') announce('Following reply…')
+        }
+        const projected = project(update)
+        if (!projected) return
+        pending = projected
+        if (update.type === 'stream' && savedSettings?.streamingMode === 'smooth') {
+          if (!frame) frame = setTimeout(flush, 24)
+        } else {
+          clearTimeout(frame)
+          flush()
+        }
+      }, reconnectBackoffMs, signal)
+      if (!active()) return
+      // Stop is scoped to the conversation, not a specific producer.
+      // Never offer it for a parked turn or during the final readback.
+      replayRunning = false
+      clearTimeout(frame)
+      flush()
+      timeout = setTimeout(() => controller.abort(), 15000)
+      const { saved, reply } = await settledReply(client, chat.id, turn, replayTarget, reconnectBackoffMs, signal)
+      if (!active()) return
+      const selected = path[cursor]?.id
+      const chain = messagePath(saved, path.at(-1)?.id)
+      detach()
+      conversation = saved
+      path = chain
+      cursor = Math.max(0, chain.findIndex(m => m.id === selected))
+      history = history.map(row => row.id === chat.id ? { ...row, title: saved.title } : row)
+      if (replayTarget(saved)) {
+        announce('Following reply…')
+        void follow(saved)
+      } else {
+        announce(failed || end.status === 'error' || saved.turnState?.status === 'failed' ? 'Generation failed'
+          : end.status === 'interrupted' || reply.interrupted ? 'Generation interrupted' : 'Reply received')
+      }
+    } catch (error) {
+      if (!active()) return
+      flush()
+      subscription = null
+      replayRunning = false
+      stale = true
+      announce((error.status ? httpStatus(error.status) : 'Reply stream interrupted.') + ' Refresh to reconnect.')
+    } finally {
+      clearTimeout(frame)
+      clearTimeout(timeout)
+    }
+  }
+
   function restoreTranscript() {
     if (!generating) return
     generating = ''
@@ -378,8 +490,9 @@
     stale = true
   }
 
-  function transcript(messages, detailed) {
-    const body = messages.filter(m => m.from !== 'system').map(m => {
+  function transcript(messages, detailed, overlay) {
+    const body = messages.filter(m => m.from !== 'system').map(saved => {
+      const m = saved.id === overlay?.id ? overlay : saved
       const who = m.from === 'user' ? 'You' : m.from === 'assistant' ? 'Assistant' : m.from
       const list = Array.isArray(m.files) ? m.files.slice(0, 100) : []
       const calls = m.from === 'assistant' ? formatTools(m.updates, detailed) : ''
@@ -408,16 +521,20 @@
     choosingDefault = false
     deleting = false
   }
-  $effect(() => () => stop('Closed'))
+  $effect(() => () => { detach(); stop('Closed') })
 
   function cancel() {
-    const point = generation
+    const point = canStop ? subscription : generation
+    if (canStop) {
+      detach()
+      stale = true
+    }
     stop('Cancelled. Refresh to check server state.')
     if (!point) return
     run('Stopping generation…', async (signal, active) => {
-      await session.stop(point.id, {
+      await session.stop(point.id, point.generationId ? {
         generationId: point.generationId, seenContentLength: point.seenContentLength
-      }, signal)
+      } : undefined, signal)
       if (!active()) return
       let updated = await session.get(point.id, signal)
       for (let attempt = 0; active() && running(updated) && attempt < 8; attempt++) {
@@ -427,7 +544,8 @@
       }
       if (!active()) return
       show(updated, position)
-      const reply = updated.messages.find(m => m.generationId === point.generationId && m.from === 'assistant')
+      const reply = updated.messages.find(m => m.from === 'assistant' &&
+        (point.messageId ? m.id === point.messageId : m.generationId === point.generationId))
       if (reply) {
         path = messagePath(updated, reply.id)
         cursor = path.findIndex(m => m.id === reply.id)
@@ -450,8 +568,7 @@
       if (!active()) return
       restoreTranscript()
       status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE'].includes(error.code) ? error.message
-        : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.'
-          : error.status === 403 ? ' · Access denied.' : error.status === 429 ? ' · Rate limit reached.' : '')
+        : error.status ? httpStatus(error.status)
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (changingModel) status += ' Refresh this chat to check the model.'
       else if (choosingDefault) status += ' Reload models to check the default.'
@@ -517,6 +634,7 @@
   }
   function install(next, selected, leaf) {
     const chain = next ? messagePath(next, leaf) : []
+    detach()
     let index = chain.findIndex(m => m.id === selected)
     if (index < 0) {
       index = Math.max(0, chain.length - 1)
@@ -542,6 +660,7 @@
     const restored = next ? takeComposerDraft(draftScope + '/' + next.id) : { draft: '', files: [] }
     draft = restored.draft
     files = restored.files
+    void follow(next)
   }
   function show(next, index) {
     remember()
@@ -549,7 +668,7 @@
     const leaf = next?.messages.find(m => m.id === selection?.leaf)
     install(next, selection?.selected, leaf?.id)
     position = index
-    status = running(next) ? 'Generation in progress. Refresh to check for the saved reply.'
+    status = subscription ? 'Following reply…' : running(next) ? 'Generation in progress. Refresh to check for the saved reply.'
       : next ? 'Conversation loaded' : 'No conversations yet.'
   }
 
@@ -932,7 +1051,7 @@
       generation = { id, generationId, seenContentLength: 0 }
       const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder,
         servers: selectedTools }
-      const calls = new Map()
+      const collect = toolEvents()
       // Coalesce token bursts for smooth mode. Stop reports only the UTF-16
       // units actually presented to the user, even with a pending frame.
       let frame
@@ -942,16 +1061,11 @@
         generation.seenContentLength = tokens.length
         generating = prefix + tokens
       }
+      let recovered
       const result = await session.send(id, payload, update => {
         if (!active()) return
-        if (update.type === 'tool' && typeof update.uuid === 'string' && update.uuid.length <= 256 &&
-            ['call', 'eta', 'progress', 'result', 'error'].includes(update.subtype)) {
-          // Only keep each call's most recent progress event. Some tools
-          // report thousands of updates between two generated text tokens.
-          if (!calls.has(update.uuid)) calls.set(update.uuid, new Map())
-          calls.get(update.uuid).set(update.subtype, update)
-          if (calls.size > 24) calls.delete(calls.keys().next().value)
-          liveTools = Array.from(calls.values()).flatMap(parts => Array.from(parts.values()))
+        if (update.type === 'tool') {
+          liveTools = collect(update) ?? liveTools
           return
         }
         if (update.type === 'stream') tokens += update.token
@@ -963,21 +1077,25 @@
           clearTimeout(frame)
           renderStream()
         }
-      }, signal).finally(() => clearTimeout(frame))
+      }, signal).finally(() => clearTimeout(frame)).catch(async error => {
+        if (error.code !== 'CHAT_DISCONNECTED' || !active()) throw error
+        status = 'Reconnecting to this reply…'
+        recovered = await recoverPost(session, id, generationId, reconnectBackoffMs, signal)
+      })
       if (!active()) return
       generation = null
-      generating = prefix + result.text
+      if (result) generating = prefix + result.text
       if (!retry) { draft = ''; files = [] }
       edit = null
       // The server owns message IDs. Refresh before allowing another turn.
-      const saved = await session.get(id, signal)
+      const saved = recovered ?? await session.get(id, signal)
       if (!active()) return
       const savedDraft = draft
       const savedFiles = files
       install(saved)
       draft = savedDraft
       files = savedFiles
-      status = result.interrupted ? 'Generation interrupted' : 'Reply received'
+      status = subscription ? 'Following reply…' : replyStatus(saved, generationId, result)
     })
   }
 </script>
@@ -988,7 +1106,7 @@
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
     <button class="compact" onclick={connect} disabled={navigating || !server.trim()}>Connect</button>
-    <button class="compact" onclick={cancel} disabled={!busy || choosing}>Cancel</button>
+    <button class="compact" onclick={cancel} disabled={(!busy && !canStop) || choosing}>{canStop ? 'Stop' : 'Cancel'}</button>
   </section>
   <p class="hint">{status}</p>
   <section>

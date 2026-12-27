@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -31,6 +32,8 @@ try {
   execFileSync(process.execPath, ['build.mjs'], { stdio: 'inherit', cwd: dir, windowsHide: true })
   if (!readFileSync(join(dir, 'app.js'), 'utf8').includes('nona:gui')) throw new Error('Missing native entry')
   copyFileSync(join(dir, archive), resolve('out', archive))
+  const digest = createHash('sha256').update(readFileSync(join(dir, archive))).digest('hex')
+  writeFileSync(resolve('out', archive + '.sha256'), digest + '  ' + archive + '\n')
   console.log('PASS clean install and README build', archive)
 } finally {
   rmSync(dir, { recursive: true, force: true })

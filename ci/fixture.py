@@ -14,6 +14,7 @@ from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 tmp = Path(sys.argv[1])
 ids = [letter * 24 for letter in 'abcde']
@@ -45,7 +46,9 @@ def defaults():
 download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
 history_account = 'history=' + nonce
 models_account = 'models=' + nonce
-profiles = {cookie: defaults() for cookie in [guest, history_account, models_account, *download_accounts.values()]}
+replay_account = 'replay=' + nonce
+profiles = {cookie: defaults() for cookie in [guest, history_account, models_account, replay_account,
+                                             *download_accounts.values()]}
 settings_writes = 0
 
 
@@ -126,6 +129,47 @@ catalog = [dict(id=key, name=key, displayName=label, unlisted=False, isRouter=Fa
                               (ocean, 'Ocean Writer'), (hill, 'Hill Coder')]]
 
 
+# Turns started by a different client. The first snapshot advances once
+# before restart, then stays behind the live cursor through a disconnect.
+replays = {}
+resume_chat = chat('8' * 24, 'Replay session', models[0], replays)
+stop_chat = chat('9' * 24, 'Remote session', models[0], replays)
+replay_paths = {prefix + '/conversation/' + key: item for key, item in replays.items()}
+
+
+def snapshot(item, seq, text, done=False, interrupted=False):
+    message = item['messages'][-1]
+    state = 'done' if done else 'running'
+    now = int(time.time() * 1000)
+    item['turnState'] = dict(messageId=message['id'], status=state, serverNow=now)
+    message.update(materializedSeq=seq, content=text, interrupted=interrupted,
+                   updates=[dict(type='turnState', state=state, serverNow=now)])
+
+
+for item in replays.values():
+    parent = item['rootMessageId']
+    if item is resume_chat:
+        sent = add(item, parent, 'user', 'First question')
+        parent = add(item, sent, 'assistant', 'Previous answer')
+    sent = add(item, parent, 'user', 'Map a course' if item is resume_chat else 'Pause the music')
+    add(item, sent, 'assistant', '')
+    item['messages'][-1]['generationId'] = str(uuid.uuid4())
+    snapshot(item, 4 if item is resume_chat else 2, ('Route ' if item is resume_chat else 'Music ') + nonce)
+
+
+def replay_call(action):
+    with (tmp / 'replay-calls').open('a') as stream:
+        print(action, file=stream)
+
+
+def replay_wait(marker):
+    deadline = time.monotonic() + 15
+    while not (tmp / marker).exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError('GTK did not acknowledge ' + marker)
+        time.sleep(.05)
+
+
 def model_attempt(kind, value):
     with (tmp / ('model-' + kind)).open('a') as stream:
         print(value, file=stream)
@@ -174,11 +218,120 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def replay(self, item, query):
+        # Match conversation/[id]/stream at d5bc26d. The cursor is scoped to
+        # the assistant message. An ordinary EOF is not a terminal end event.
+        message = item['messages'][-1]
+        cursor = int(query.get('fromSeq', ['-1'])[0])
+        replay_call('GET ' + item['title'] + ' ' + str(cursor))
+        assert query == dict(messageId=[message['id']], fromSeq=[str(cursor)])
+        assert self.headers.get('Accept') == 'text/event-stream'
+        assert item['turnState']['status'] == 'running'
+        if item is stop_chat and not (tmp / 'replay-authorized').exists():
+            return self.reply({}, 403)
+        self.protocol_version = 'HTTP/1.1'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-cache, no-transform')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+
+        def chunk(data):
+            self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+            self.wfile.flush()
+
+        def update(seq, **event):
+            payload = json.dumps(event, ensure_ascii=False)
+            data = f'id: {seq}\nevent: update\ndata: {payload}\n\n'.encode()
+            if '🐝' in payload:
+                split = data.index('🐝'.encode()) + 2
+                chunk(data[:split])
+                time.sleep(.06)
+                data = data[split:]
+            chunk(data)
+
+        def finish(seq, answer):
+            snapshot(item, seq + 1, answer, done=True)
+            update(seq, type='finalAnswer', text=answer, interrupted=False)
+            update(seq + 1, **message['updates'][-1])
+            chunk(b'event: end\ndata: {"status":"completed"}\n\n')
+            chunk(b'')
+
+        def disconnect(marker):
+            self.connection.settimeout(15)
+            try:
+                assert not self.connection.recv(1)
+            except ConnectionResetError:
+                pass
+            (tmp / marker).touch()
+
+        caught_up = b'event: caughtUp\ndata:\n\nevent: heartbeat\ndata: {}\n\n'
+        if item is stop_chat:
+            if message['content'] == 'Pier':
+                assert cursor == 1
+                update(2, type='stream', token=' recovered')
+                chunk(caught_up)
+                replay_wait('replay-post-finish')
+                return finish(3, 'Pier recovered ' + nonce)
+            assert cursor == 2
+            chunk(caught_up)
+            update(3, type='stream', token=' playing')
+            return disconnect('replay-stopped')
+        if cursor == 4:
+            assert message['materializedSeq'] == 4
+            snapshot(item, 5, message['content'] + ' coastline')
+            update(5, type='stream', token=' coastline')
+            chunk(caught_up)
+            return disconnect('replay-detached')
+        assert message['materializedSeq'] == 5
+        if cursor == 5:
+            update(6, type='stream', token=' · 🐝')
+            chunk(caught_up)
+            replay_wait('replay-drop')
+            return chunk(b'')
+        assert cursor == 6 and (tmp / 'replay-drop').exists()
+        chunk(caught_up)
+        update(7, type='stream', token=' onward')
+        replay_wait('replay-finish')
+        finish(8, message['content'] + ' · 🐝 onward · saved')
+
     def do_GET(self):
         global session_opened, settling
         path = self.path
         cookie = self.headers.get('Cookie')
         listing = prefix + '/api/v2/conversations'
+        start_replay = tmp / 'start-replay'
+        issue_replay = not cookie and path == listing + '?p=0' and start_replay.exists()
+        if issue_replay:
+            start_replay.unlink()
+            cookie = replay_account
+        if cookie == replay_account:
+            if path == listing + '?p=0':
+                rows = [dict(id=r['id'], _id=r['id'], title=r['title'], model=r['model']) for r in replays.values()]
+                return self.reply(dict(json=dict(conversations=rows, hasMore=False)),
+                                  init=cookie if issue_replay else None)
+            if path.startswith(listing):
+                key = path.split('/')[-1]
+                if path != listing + '/' + key or key not in replays:
+                    return self.reply({}, 404)
+                item = replays[key]
+                if item['turnState']['status'] == 'done':
+                    # The turn record can finish before the new assistant
+                    # is persisted. Serve its initial placeholder exactly once.
+                    pending = tmp / 'replay-pending'
+                    if item is resume_chat and not pending.exists():
+                        pending.touch()
+                        partial = dict(item['messages'][-1], content='')
+                        partial.pop('updates')
+                        partial.pop('materializedSeq')
+                        return self.reply(dict(json=dict(item, messages=item['messages'][:-1] + [partial])))
+                    print('PASS replay readback', item['title'], item['messages'][-1]['materializedSeq'])
+                return self.reply(dict(json=item))
+            stream = urlsplit(path)
+            if stream.path.endswith('/stream'):
+                item = replay_paths[stream.path.removesuffix('/stream')]
+                return self.replay(item, parse_qs(stream.query, keep_blank_values=True))
         start_models = tmp / 'start-models'
         issue_models = not cookie and path == listing + '?p=0' and start_models.exists()
         if issue_models:
@@ -371,6 +524,42 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global stream_id, settling, settings_writes
         cookie = self.headers.get('Cookie')
+        if cookie == replay_account or self.path.startswith(tuple(replay_paths)):
+            target = prefix + '/conversation/' + stop_chat['id']
+            replay_call('POST ' + ('generation' if self.path == target else self.path.rsplit('/', 1)[-1]))
+            assert cookie == replay_account and self.headers.get('Origin') == origin
+            if self.path == target:
+                # Commit the server-owned message IDs but cut the JSONL
+                # response before finalAnswer. The client must not resubmit.
+                previous = stop_chat['messages'][-1]
+                assert previous.get('interrupted') and previous['content'] == 'Music ' + nonce + ' paused'
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                kind = self.headers['Content-Type']
+                form = BytesParser(policy=default).parsebytes(('Content-Type: ' + kind + '\r\n\r\n').encode() + body)
+                [part] = list(form.iter_parts())
+                assert part.get_param('name', header='content-disposition') == 'data'
+                data = json.loads(part.get_payload(decode=True))
+                assert data['inputs'] == 'Find the quay' and data['id'] == previous['id'] and not data['is_retry']
+                run = data['generationId']
+                assert str(uuid.UUID(run)) == run and run != previous['generationId']
+                sent = add(stop_chat, previous['id'], 'user', data['inputs'])
+                add(stop_chat, sent, 'assistant', '')
+                stop_chat['messages'][-1]['generationId'] = run
+                snapshot(stop_chat, 1, 'Pier')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/jsonl')
+                self.end_headers()
+                self.wfile.write(b'{"type":"stream","token":"Pier"}\n')
+                self.wfile.flush()
+                replay_wait('replay-post-drop')
+                return
+            assert self.path == target + '/stop-generating'
+            # No client-owned generationId or speculative seenContentLength.
+            assert not int(self.headers.get('Content-Length', 0)) and not self.headers.get('Transfer-Encoding')
+            assert stop_chat['turnState']['status'] == 'running'
+            snapshot(stop_chat, 6, 'Music ' + nonce + ' paused', done=True, interrupted=True)
+            print('PASS replay stop without generation body')
+            return self.reply(dict(cancelledQueuedInputs=[]))
         if cookie == models_account:
             if self.headers.get('Origin') != origin:
                 return self.reply({}, 403)

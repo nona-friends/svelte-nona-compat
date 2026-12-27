@@ -15,4 +15,8 @@ trap 'rm -rf -- "$check"' EXIT
 tar -xzf out/client-linux-x64.tar.gz -C "$check"
 (cd "$check" && test -x native && sha256sum -c SHA256SUMS)
 cmp out/native "$check/native"
+cmp "$compiler/LICENSE" "$check/LICENSE.nona"
+cmp "$compiler/THIRD_PARTY_NOTICES.md" "$check/THIRD_PARTY_NOTICES.md"
+cmp client/upstream/LICENSE "$check/licenses/LICENSE"
+cmp node_modules/svelte/LICENSE.md "$check/licenses/node_modules/svelte/LICENSE.md"
 (cd out && sha256sum client-linux-x64.tar.gz > client-linux-x64.tar.gz.sha256)

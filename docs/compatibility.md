@@ -28,6 +28,19 @@ branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
 
+**Reply recovery, partial.** [GTK replay](../ci/replay.sh) verifies an
+[active reply](replay.png) after restart, a second connection reset, exact
+event cursors, a retained draft, a refused subscription and stopping an
+existing turn. It also checks an empty placeholder returned after a turn
+has already ended. An interrupted submission recovers by generation ID. The
+server counts a single POST for that message. [Transport tests](../client/replay.test.mjs)
+exercise split UTF-8, skipped and repeated sequences, terminal events,
+initial writer registration and delayed final persistence. The [hosted
+check](../ci/live-gtk.sh) pauses CPU generation twice to compare the native
+transcript with server snapshots and the MongoDB event log. Hosted results
+are still required. Cross-chat activity, user input and extended waits
+need further coverage.
+
 **Model directory, partial.** The [GTK scenario](../ci/models.sh) searches
 six models, pages through [cards](model-list.png), inspects provider and
 capability data, changes the profile default and separately replaces an

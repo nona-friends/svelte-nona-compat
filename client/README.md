@@ -26,6 +26,29 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Resume a reply
+
+Open a conversation while its assistant is still working. **Following
+reply** means the client is watching that turn on the server. This also
+works after restarting with the same session. You can enter a draft or
+switch chats. Leaving a conversation closes its reader. Returning starts
+with the server's saved message and requests only later events.
+
+* Use **Stop** to ask the server to interrupt a running turn you are
+  following. Closing the window just disconnects the viewer. A turn waiting
+  for input can continue on the same connection when another client answers.
+* During a network interruption the client retries the subscription with
+  increasing delays. **Refresh** reads a fresh snapshot after the retry
+  limit or a server refusal. The final text comes from another server read.
+* If the original submission breaks midstream, the client checks for the
+  exact generation ID before adopting the reply. It never automatically
+  repeats the submission. If recovery fails, check the conversation before
+  sending again.
+
+This requires the deployment's turn event stream and a writable session.
+The account-wide activity feed, local interaction with input requests and
+recovery of unsubmitted drafts across a process restart remain open.
+
 ### Model directory
 
 Choose **Models** and enter words from the model name or ID. Search ignores
@@ -219,6 +242,8 @@ Include that license with any distributed bundle containing the upstream code.
 | `components/chat/Alternatives.svelte` | Computes the selected index and renders the counter and previous/next controls. |
 | `utils/tree/buildSubtree.ts` | Resolves the ancestor chain for the active reply. |
 | `utils/generationState.ts` and `types/MessageUpdate.ts` | Detect active assistant generations and wait for a cancelled turn to settle. |
+| `utils/streamReconnect.ts` | Calculates the delay before a new subscription attempt. |
+| `utils/mergeFinalAnswer.ts` | Reconciles the streamed text with final answers, including tool calls and interruptions. |
 | `utils/tree/addSibling.ts` | Appends an alternative and updates the parent message's children. |
 | `stores/composerDrafts.ts` | Saves a draft on leaving a conversation and retrieves it on return. |
 | `constants/mime.ts` | Defines allowed text and image media types. |

@@ -78,6 +78,26 @@ PY
   return 1
 }
 
+copy_paused() {
+  local stage=$1 checkpoint=$2 frame
+  timeout 40 bash -c 'until test -s "$1"; do kill -0 "$2" || exit 1; sleep .1; done' \
+    _ "$dir/cpu-prefix-$checkpoint.txt" "$pid"
+  for n in {1..32}; do
+    kill -0 "$pid"
+    frame="$dir/frames/$stage-$n.txt"
+    read_transcript >"$frame"
+    if python3 -B ci/check_replay.py sample "$stage" <"$frame"; then
+      test ! -e "$dir/answer.txt"
+      cp "$frame" "$dir/$stage.txt"
+      scrot -o "$dir/$stage.png"
+      return
+    fi
+    sleep .1
+  done
+  echo "GTK did not show the paused CPU prefix ($stage)" >&2
+  return 1
+}
+
 # The first catalog item is also the fresh profile's default. Change it
 # twice so a missing subscribe request cannot pass either readback.
 python3 -B ci/check_models.py catalog
@@ -118,6 +138,17 @@ select_attachment "$tmp/note.txt"
 press_at 470 640
 xdotool type --clearmodifiers --delay 25 -- "$PROMPT"
 press_at 98 701
+copy_paused initial 1
+# Closing the window detaches the POST but must not stop the producer.
+close_client
+mv -- "$tmp/note.txt" "$dir/note.txt"
+python3 -B ci/check_replay.py 1
+open_client "$base" "$dir/resumed.log"
+copy_paused reattached 1
+touch "$dir/continue-1"
+copy_paused advanced 2
+python3 -B ci/check_replay.py 2
+touch "$dir/continue-2"
 for n in {1..135}; do
   kill -0 "$pid"
   read_transcript >"$dir/frames/$n.txt"
@@ -130,7 +161,6 @@ copy_final generated
 sleep 1
 close_client
 # The restarted client must recover the attachment from the server alone.
-mv -- "$tmp/note.txt" "$dir/note.txt"
 open_client "$base" "$dir/second.log"
 copy_final restarted
 press_at 858 219
@@ -143,6 +173,26 @@ sleep .2
 save_download_as note.txt "$dir/downloads"
 scrot -o "$dir/downloads.png"
 close_client
+# Read only the generation and event fields needed to verify this turn.
+# Use the pinned server's own MongoDB driver in its checkout.
+(cd out/chat-ui && node --input-type=module <<'NODE'
+import { readFileSync } from 'node:fs'
+import { MongoClient, ObjectId } from 'mongodb'
+const { chat } = JSON.parse(readFileSync('../upstream/cpu-turn-1.txt', 'utf8'))
+const query = { conversationId: new ObjectId(chat) }
+const client = new MongoClient(process.env.MONGODB_URL, { directConnection: true, serverSelectionTimeoutMS: 5000 })
+try {
+  const db = client.db(process.env.MONGODB_DB_NAME)
+  const fields = { _id: 0, generationId: 1, messageId: 1, seq: 1 }
+  const runs = await db.collection('generations').find(query, { projection: { ...fields, status: 1 } }).toArray()
+  const events = await db.collection('generationEvents')
+    .find(query, { projection: { ...fields, event: 1 } }).sort({ seq: 1 }).toArray()
+  console.log(JSON.stringify({ runs, events }))
+} finally {
+  await client.close()
+}
+NODE
+) >"$dir/cpu-journal.txt"
 python3 -B ci/compare.py
 
 # A second provider implements the tool-call protocol only. The CPU test

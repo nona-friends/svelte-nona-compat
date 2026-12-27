@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == replay ]]; then
+  source ci/replay.sh
+  return
+fi
 if [[ ${SCENARIO:-all} == models ]]; then
   source ci/models.sh
   return
@@ -174,4 +178,5 @@ unset NONA_CHAT_COOKIE
 if [[ ${SCENARIO:-all} == all ]]; then source ci/downloads.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/history.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/models.sh; fi
+if [[ ${SCENARIO:-all} == all ]]; then source ci/replay.sh; fi
 source ci/settings.sh

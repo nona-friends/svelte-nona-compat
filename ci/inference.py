@@ -5,8 +5,7 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -19,7 +18,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import torch
 import transformers
 from huggingface_hub import snapshot_download
-from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+from transformers import AutoModelForCausalLM, AutoTokenizer, TextStreamer
 
 MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
 REVISION = "12fd25f77366fa6b3b4b768ec3050bf629380bac"
@@ -73,7 +72,14 @@ def read_messages(body):
     return messages
 
 
-def complete(messages, emit, max_tokens):
+def publish(name, text):
+    with NamedTemporaryFile(dir=output, delete=False) as temp:
+        temp.write(text.encode("utf-8"))
+    os.replace(temp.name, output / name)
+
+
+@torch.inference_mode()
+def complete(messages, emit, max_tokens, gated):
     inputs = tokenizer.apply_chat_template(
         messages, add_generation_prompt=True, tokenize=True,
         return_tensors="pt", return_dict=True,
@@ -82,31 +88,45 @@ def complete(messages, emit, max_tokens):
     if prompt_length + max_tokens > model.config.max_position_embeddings:
         raise ValueError("Context too long")
     decode = dict(skip_special_tokens=True, clean_up_tokenization_spaces=False)
-    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, timeout=60, **decode)
-
-    @torch.inference_mode()
-    def generate():
-        try:
-            return model.generate(
-                **inputs, streamer=streamer, max_new_tokens=max_tokens,
-                do_sample=False, num_beams=1, return_dict_in_generate=False,
-            )
-        except Exception:
-            streamer.end()
-            raise
-
     pieces = []
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(generate)
-        for piece in streamer:
+
+    # Pause inside generate(), not after an eager worker has already
+    # computed the full answer. Each GTK checkpoint releases exactly one gate.
+    class Streamer(TextStreamer):
+        generated = 0
+        gates = 0
+
+        def put(self, value):
+            if not self.next_tokens_are_prompt:
+                self.generated += value.numel()
+            super().put(value)
+
+        def on_finalized_text(self, piece, stream_end=False):
             if not piece:
-                continue
+                return
             pieces.append(piece)
             if emit:
                 emit(piece)
-                # Give the GTK check time to observe partial text.
                 time.sleep(0.12)
-        tokens = result.result()[0, prompt_length:].tolist()
+            if not gated or stream_end or self.gates == 2 or self.generated < 2 or not piece.strip():
+                return
+            self.gates += 1
+            publish(f"cpu-prefix-{self.gates}.txt", "".join(pieces))
+            print(f"Paused CPU at token {self.generated}, checkpoint {self.gates}", flush=True)
+            deadline = time.monotonic() + 60
+            while not (output / f"continue-{self.gates}").exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Missing GTK checkpoint")
+                time.sleep(.05)
+
+    streamer = Streamer(tokenizer, skip_prompt=True, **decode)
+    result = model.generate(
+        **inputs, streamer=streamer, max_new_tokens=max_tokens,
+        do_sample=False, num_beams=1, return_dict_in_generate=False,
+    )
+    if gated and streamer.gates != 2:
+        raise RuntimeError("Missing CPU checkpoints")
+    tokens = result[0, prompt_length:].tolist()
 
     # Compare the streamed text with a separate decode of the generated suffix.
     answer = tokenizer.decode(tokens, **decode)
@@ -120,9 +140,7 @@ def save_completion(question, answer):
     # Record what was actually tokenized. The GTK test independently checks
     # the attachment wrapper against the bytes it put in the file chooser.
     (output / "model-input.txt").write_bytes(question.encode("utf-8"))
-    with NamedTemporaryFile(dir=output, delete=False) as temp:
-        temp.write(answer.encode("utf-8"))
-    os.replace(temp.name, output / "answer.txt")
+    publish("answer.txt", answer)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -172,6 +190,13 @@ class Handler(BaseHTTPRequestHandler):
             question == PROMPT or question.endswith("\n\n" + PROMPT)
         )
         info = {"id": "chatcmpl-" + uuid4().hex, "model": MODEL, "created": int(time.time())}
+        if receipt:
+            with (output / "cpu-requests.txt").open("a") as record:
+                print(info["id"], file=record)
+            try:
+                (output / "cpu-started").touch(exist_ok=False)
+            except FileExistsError:
+                return self.reply(409, {"error": {"message": "Repeated CPU generation"}})
 
         def chunk(delta, reason=None):
             choice = {"index": 0, "delta": delta, "finish_reason": reason}
@@ -187,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 chunk({"role": "assistant", "content": ""})
             emit = (lambda text: chunk({"content": text})) if stream else None
-            answer, reason, generated, parts = complete(messages, emit, min(MAX_TOKENS, requested))
+            answer, reason, generated, parts = complete(messages, emit, min(MAX_TOKENS, requested), receipt)
             if not stream:
                 choice = {"index": 0, "message": {"role": "assistant", "content": answer},
                           "finish_reason": reason}
@@ -211,6 +236,7 @@ if __name__ == "__main__":
     output = Path(sys.argv[1])
     output.mkdir(parents=True, exist_ok=True)
     model, tokenizer = load_model()
-    with HTTPServer(("127.0.0.1", 8788), Handler) as server:
+    # The next desktop process may need the catalog while inference waits.
+    with ThreadingHTTPServer(("127.0.0.1", 8788), Handler) as server:
         print(f"Ready: {MODEL} at {REVISION}, CPU, verified SHA-256 {WEIGHTS_SHA256}", flush=True)
         server.serve_forever()

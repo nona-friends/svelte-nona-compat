@@ -4,6 +4,8 @@ import { serverCatalog, toolSelection } from './tools.js'
 import { preprompt, settingsApi } from './settings.js'
 import { downloadsApi } from './downloads.js'
 import { modelApi } from './model-api.js'
+import { disconnected, replayStream } from './replay.js'
+import { mergeFinalAnswerContent } from './upstream/src/lib/utils/mergeFinalAnswer.ts'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -16,11 +18,12 @@ function requireShape(condition, reason = 'Invalid Chat UI response') {
   if (!condition) throw new Error(reason)
 }
 
-function parse(text) {
+function parse(text, unterminated = false) {
   try {
     return JSON.parse(text)
   } catch {
     // JSON syntax errors can contain fragments of the conversation or tokens.
+    if (unterminated) throw disconnected()
     throw new Error('Invalid Chat UI JSON')
   }
 }
@@ -193,13 +196,22 @@ async function readBody(response, onChunk, allowEmpty, budget) {
     requireShape(!(size > max), 'Chat UI response too large')
     const chunks = []
     for (;;) {
-      const part = await reader.read()
+      let part
+      try { part = await reader.read() }
+      catch (error) {
+        if (error.name !== 'AbortError') throw disconnected()
+        throw error
+      }
       if (part.done) break
       total += part.value.byteLength
       requireShape(total <= max, 'Chat UI response too large')
       const chunk = decoder.write(part.value)
-      if (onChunk) onChunk(chunk)
-      else chunks.push(chunk)
+      if (!onChunk) chunks.push(chunk)
+      else if (onChunk(chunk) === true) {
+        // A named SSE end is terminal even if the peer keeps HTTP open.
+        try { await reader.cancel() } catch {}
+        return
+      }
     }
     if (budget) budget.remaining -= total
     if (allowEmpty && total === 0) return undefined
@@ -221,11 +233,13 @@ function updates(onEvent, signal) {
   let final = false
   let finished = false
   let interrupted = false
-  function accept(line) {
+  let hadTools = false
+  function accept(line, unterminated = false) {
     if (signal?.aborted) throw signal.reason
     if (!line.trim()) return
-    const event = parse(line)
+    const event = parse(line, unterminated)
     requireShape(event && typeof event.type === 'string')
+    if (event.type === 'tool') hadTools = true
     if (event.type === 'stream') {
       requireShape(typeof event.token === 'string')
       // The upstream handler pads each token to at least 16 characters.
@@ -235,7 +249,7 @@ function updates(onEvent, signal) {
       requireShape(typeof event.text === 'string')
       final = true
       interrupted = event.interrupted === true
-      if (!interrupted || !text || (event.text && text.startsWith(event.text))) text = event.text
+      text = mergeFinalAnswerContent({ existing: text, finalText: event.text, hadTools, isInterrupted: interrupted })
     } else if (event.type === 'status') {
       if (event.status === 'error') {
         if (Number.isInteger(event.statusCode) && event.statusCode >= 400 && event.statusCode <= 599) {
@@ -266,8 +280,10 @@ function updates(onEvent, signal) {
       }
     },
     result() {
-      accept(pending.join(''))
-      requireShape(final || finished, 'Incomplete Chat UI stream')
+      // EOF can split a JSONL record. Recover using the run's snapshot,
+      // while still accepting a complete final record without a newline.
+      accept(pending.join(''), true)
+      if (!final && !finished) throw disconnected()
       return { text, interrupted }
     }
   }
@@ -289,7 +305,8 @@ export function createClient(base, options = {}) {
   async function request(path, signal, init = {}) {
     if (signal?.aborted) throw signal.reason
     const { method = 'GET', body, type = 'application/json', onChunk, budget } = init
-    const headers = { accept: init.download || (onChunk ? 'application/jsonl, application/json' : 'application/json') }
+    const headers = { accept: init.download || (init.sse ? 'text/event-stream'
+      : onChunk ? 'application/jsonl, application/json' : 'application/json') }
     if (init.download) headers['accept-encoding'] = 'identity'
     const cookie = jar.read()
     if (cookie) headers.cookie = cookie
@@ -306,9 +323,17 @@ export function createClient(base, options = {}) {
       requireShape(Buffer.byteLength(body) <= limit, 'Chat UI request too large')
       headers['content-type'] = type
     }
-    const response = await fetch(root + path, { method, headers, body, signal, redirect: 'manual' })
+    let response
+    try { response = await fetch(root + path, { method, headers, body, signal, redirect: 'manual' }) }
+    catch (error) {
+      if (signal?.aborted) throw signal.reason
+      throw disconnected()
+    }
     try {
       if (!response.ok) throw httpError(response.status)
+      if (init.sse) requireShape(response.status === 200 &&
+        response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/event-stream',
+        'Invalid Chat UI event stream')
       if (!token) jar.update(response.headers, url.pathname.replace(/\/+$/, '') + path)
     } catch (error) {
       if (response.body) {
@@ -368,6 +393,11 @@ export function createClient(base, options = {}) {
     ...modelApi(request, unpack, !!token, objectId, get, profile.settings),
     ...downloadsApi(request, objectId, shareId, !!token),
     get,
+    async replay(id, message, onEvent, backoff, signal) {
+      requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
+      requireShape(!token, 'A Chat UI session is required for replay')
+      return replayStream(request, id, message, onEvent, backoff, signal)
+    },
     list(page = 0, signal) {
       return historyPage(page, signal)
     },
@@ -440,11 +470,17 @@ export function createClient(base, options = {}) {
     // associates the displayed UTF-16 length with this run, not the abort itself.
     async stop(id, point, signal) {
       requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
-      const { generationId, seenContentLength } = point
-      requireShape(typeof generationId === 'string' && uuid.test(generationId) && Number.isSafeInteger(seenContentLength) &&
-        seenContentLength >= 0, 'Invalid Chat UI stop point')
+      let body
+      // Reattached clients did not start the producer. Match the pinned
+      // page and omit the stop point instead of clamping another run.
+      if (point !== undefined) {
+        const { generationId, seenContentLength } = point
+        requireShape(typeof generationId === 'string' && uuid.test(generationId) && Number.isSafeInteger(seenContentLength) &&
+          seenContentLength >= 0, 'Invalid Chat UI stop point')
+        body = JSON.stringify({ generationId, seenContentLength })
+      }
       const data = await request('/conversation/' + id + '/stop-generating', signal, {
-        method: 'POST', body: JSON.stringify({ generationId, seenContentLength })
+        method: 'POST', body
       })
       requireShape(data && Array.isArray(data.cancelledQueuedInputs))
       return data

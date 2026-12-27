@@ -1,29 +1,14 @@
-"""Compare the selected file, actual model input and output, Chat UI storage and two GTK selections."""
+"""Compare CPU output, Chat UI snapshots, the MongoDB turn log and three GTK processes."""
 import hashlib
 import json
-import os
-from pathlib import Path
-from urllib.request import Request, urlopen
+from check_replay import get, matches, prompt, request, root
 
-root = Path("out/upstream")
-prompt = os.environ["PROMPT"]
 note = (root / "note.txt").read_bytes()
 digest = hashlib.sha256(note).hexdigest()
 expected = b'<document name="note.txt" type="text/plain">\n' + note + b'\n</document>\n\n' + prompt.encode()
 assert (root / "model-input.txt").read_bytes() == expected, "Wrong model input or attachment"
 answer = (root / "answer.txt").read_text().strip()
 assert answer, "No generated model text"
-
-
-def request(path):
-    headers = {"Cookie": os.environ["NONA_CHAT_COOKIE"]}
-    req = Request("http://127.0.0.1:5199" + path, headers=headers)
-    return urlopen(req, timeout=5)
-
-
-def get(path):
-    with request("/api/v2/conversations" + path) as reply:
-        return json.load(reply)["json"]
 
 
 items = get("?p=0")["conversations"]
@@ -34,6 +19,39 @@ assert chat["model"] == "HuggingFaceTB/SmolLM2-135M-Instruct"
 messages = [m for m in chat["messages"] if m["from"] != "system"]
 turns = [(m["from"], m["content"].strip()) for m in messages]
 assert turns == [("user", prompt), ("assistant", answer)], "Chat UI did not persist the model output"
+assistant = messages[1]
+assert chat["turnState"]["status"] == "done" and chat["turnState"]["messageId"] == assistant["id"]
+assert not assistant.get("interrupted"), "Window close interrupted the generation"
+assert len((root / "cpu-requests.txt").read_text().splitlines()) == 1, "Repeated CPU request"
+journal = json.loads((root / "cpu-journal.txt").read_text())
+[run] = journal["runs"]
+events = journal["events"]
+assert run["status"] == "completed" and run["seq"] == assistant["materializedSeq"] == len(events)
+assert all(row["generationId"] == assistant["generationId"] and row["messageId"] == assistant["id"]
+           for row in [run, *events]), "Different producer or message after resume"
+assert [row["seq"] for row in events] == list(range(1, len(events) + 1)), "Turn log gaps or duplicates"
+
+
+def accumulated(cursor):
+    updates = (row["event"] for row in events[:cursor])
+    return "".join(e["token"] for e in updates if e["type"] == "stream").strip()
+
+
+cursor, previous = 0, ""
+for number in [1, 2]:
+    point = json.loads((root / f"cpu-turn-{number}.txt").read_text())
+    assert (point["chat"], point["message"], point["run"]) == (chat_id, assistant["id"], assistant["generationId"])
+    assert cursor < point["seq"] < run["seq"]
+    cursor = point["seq"]
+    prefix = (root / f"cpu-prefix-{number}.txt").read_text().strip()
+    assert accumulated(cursor) == prefix, "MongoDB cursor did not match streamed text"
+    assert prefix.startswith(previous) and len(previous) < len(prefix) < len(answer) and answer.startswith(prefix)
+    previous = prefix
+assert accumulated(run["seq"]) == answer, "Streamed text did not match the independent token decode"
+for stage in ["initial", "reattached", "advanced"]:
+    assert matches((root / f"{stage}.txt").read_text(), stage), "Wrong GTK prefix at " + stage
+print("PASS one running CPU turn resumed in another GTK process, verified against two cursors and MongoDB")
+
 assert messages[0]["files"] == [
     {"type": "hash", "name": "note.txt", "mime": "text/plain", "value": digest}
 ], "Wrong attachment metadata in Chat UI history"

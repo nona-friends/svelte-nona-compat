@@ -6,6 +6,13 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+When you reopen a chat during generation, the client [follows the same
+reply](client/README.md#resume-a-reply) from the last saved event. The
+[GTK reconnect test](ci/replay.sh) interrupts the connection, restarts
+the client and checks the server log for duplicate submissions.
+
+![An in-progress reply after reconnection, with an unsent draft in the composer](docs/replay.png)
+
 Open [Models](client/README.md#model-directory) to find a model, inspect
 providers and capabilities or start a single conversation. You can save
 a default for future chats and separately replace a retired model in an
@@ -85,6 +92,7 @@ On Ubuntu 24.04 x86-64 install GTK 4 and fonts. Download the
 unzip it and run these commands in the extracted directory.
 
 ```sh
+sha256sum -c client-linux-x64.tar.gz.sha256
 tar xzf client-linux-x64.tar.gz
 sha256sum -c SHA256SUMS
 ./native
@@ -120,6 +128,10 @@ Nona source compiler, drives GTK under Xvfb and saves screenshots, process
 logs and a checksummed archive.
 
 ## Use the renderer
+
+Download `compat-package` from the same successful run, unpack it and
+check `sha256sum -c svelte-nona-compat-*.tgz.sha256`. The tarball is the one
+installed and tested in a fresh project by CI.
 
 Run `npm pack` to make a local package. Install the archive in a consumer
 and write a single-root component such as `App.svelte`.
