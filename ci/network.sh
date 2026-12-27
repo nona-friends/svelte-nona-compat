@@ -37,13 +37,18 @@ grep -Fq 'PASS stop signal' "$log/fixture.log"
 grep -Fq 'PASS multipart and persisted turn' "$log/fixture.log"
 close_app
 
-launch reopened --server "$base"
-click 'Connect'
-expect 'Field notes'
-click 'Older chat'
-expect 'Older notes'
-click 'Older chat'
-expect 'Fresh thread'
-expect "Café 🐝 from $nonce"
+# The fixture now refuses an anonymous login. Open the production client
+# without trace and restore its guest identity using the supported cookie input.
+source ci/window.sh
+unset NONA_CHAT_TOKEN
+export NONA_CHAT_COOKIE="guest=$nonce"
+open_client "$base" "$log/restarted.log"
+wait_for_text 'Coastal path'
+press_at 216 129
+wait_for_text 'Yesterday at the lighthouse'
+press_at 216 129
+wait_for_text "Café 🐝 from $nonce"
 capture history
-close_app
+grep -Fq 'PASS supplied session on restart' "$log/fixture.log"
+close_client
+unset NONA_CHAT_COOKIE

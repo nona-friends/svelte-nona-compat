@@ -43,7 +43,7 @@ jobs:
       - name: Exercise the GTK window through X11
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-dejavu-core xvfb xauth openbox xdotool dbus-x11 scrot
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-dejavu-core fonts-noto-color-emoji xvfb xauth openbox xdotool dbus-x11 scrot xclip
           bash ci/desktop.sh 2>&1 | tee out/receipts/desktop.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -59,4 +59,52 @@ jobs:
             out/client-linux-x64.tar.gz
             out/client-linux-x64.tar.gz.sha256
           if-no-files-found: error
+          retention-days: 7
+
+  upstream:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mongo:
+        image: mongo:7.0.18
+        ports:
+          - 127.0.0.1:8790:27017
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-linux-x64
+          path: out
+      - uses: actions/checkout@v4
+        with:
+          repository: huggingface/chat-ui
+          ref: d5bc26d235f2f4c887d401201557d997830e82cf
+          path: out/chat-ui
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated Chat UI and CPU model dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-dejavu-core fonts-noto-color-emoji xvfb xauth openbox xdotool dbus-x11 scrot xclip
+          (cd out/chat-ui && HUSKY=0 MONGOMS_DISABLE_POSTINSTALL=1 npm ci --no-audit --no-fund)
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1+cpu
+          python3 -m pip install transformers==4.53.3
+      - name: Check a generated turn against Chat UI and MongoDB after restart
+        run: bash ci/upstream.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-gtk
+          path: |
+            out/upstream/*.png
+            out/upstream/*.txt
+            out/upstream/frames/*.txt
           retention-days: 7

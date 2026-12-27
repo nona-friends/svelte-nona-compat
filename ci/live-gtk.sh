@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Called only by the hosted integration under a private Xvfb display.
+set -euo pipefail
+source ci/window.sh
+dir=out/upstream
+mkdir "$dir/frames"
+openbox >"$dir/openbox.log" 2>&1 &
+wm=$!
+pid=''
+cleanup() {
+  local result=$?
+  if (( result )); then scrot -o "$dir/failure.png" || true; fi
+  for process in "$pid" "$wm"; do
+    if [[ -n "$process" ]]; then
+      kill "$process" 2>/dev/null || true
+      wait "$process" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT
+timeout 8 bash -c 'until xdotool get_desktop >/dev/null 2>&1; do sleep .05; done'
+# Use a new unprivileged guest in this empty local DB. Reuse its cookie only
+# for this test's two processes. Neither client runs with --trace.
+unset NONA_CHAT_TOKEN
+export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
+export PROMPT='Name three colors and explain them in one sentence.'
+
+base=http://127.0.0.1:5199
+copy_final() {
+  for _ in {1..40}; do
+    kill -0 "$pid"
+    read_transcript >"$dir/$1.txt"
+    if python3 - "$dir" "$1" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+reply = (root / (sys.argv[2] + ".txt")).read_text().partition("\nAssistant\n")[2].strip()
+raise SystemExit(not reply or reply != (root / "answer.txt").read_text().strip())
+PY
+    then
+      scrot -o "$dir/$1.png"
+      return
+    fi
+    sleep .2
+  done
+  echo "Missing generated text in GTK on $1" >&2
+  return 1
+}
+
+open_client "$base" "$dir/first.log"
+# The button stays disabled while the model catalog is loading. Verify
+# creation in this fresh guest's history before typing anything.
+created=false
+for _ in {1..8}; do
+  kill -0 "$pid"
+  sleep .5
+  press_at 382 701
+  if python3 - <<'PY'
+import json, os, time
+from urllib.request import Request, urlopen
+request = Request("http://127.0.0.1:5199/api/v2/conversations?p=0",
+                  headers={"Cookie": os.environ["NONA_CHAT_COOKIE"]})
+for _ in range(6):
+    time.sleep(.25)
+    with urlopen(request, timeout=3) as reply:
+        if json.load(reply)["json"]["conversations"]:
+            raise SystemExit(0)
+raise SystemExit(1)
+PY
+  then
+    created=true
+    break
+  fi
+done
+[[ $created == true ]]
+sleep .3
+press_at 470 640
+xdotool type --clearmodifiers --delay 25 -- "$PROMPT"
+press_at 98 701
+for n in {1..135}; do
+  kill -0 "$pid"
+  read_transcript >"$dir/frames/$n.txt"
+  if [[ -s $dir/answer.txt ]]; then break; fi
+  sleep .12
+done
+test -s "$dir/answer.txt"
+copy_final generated
+# Allow the server to commit the last event and the client to re-fetch.
+sleep 1
+close_client
+open_client "$base" "$dir/second.log"
+copy_final restarted
+close_client
+python3 -B ci/compare.py

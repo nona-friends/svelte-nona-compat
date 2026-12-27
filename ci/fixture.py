@@ -18,6 +18,7 @@ stream_id = None
 nonce = uuid.uuid4().hex[:8]
 prefix = "/fixture"
 chats = {}
+session_opened = False
 
 
 def chat(key, name, model):
@@ -63,8 +64,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        global session_opened
         path = self.path
+        if session_opened and self.headers.get('Cookie') != 'guest=' + nonce:
+            return self.reply({}, 401)
         if path == prefix + '/api/v2/conversations?p=0':
+            if session_opened:
+                print('PASS supplied session on restart')
+            session_opened = True
             rows = [dict(id=key, _id=key, title=item['title'], model=item['model'])
                     for key, item in chats.items()]
             return self.reply(dict(json=dict(conversations=rows, hasMore=False),

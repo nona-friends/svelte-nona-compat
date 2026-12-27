@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Run on an isolated hosted runner with a new MongoDB service and no user secrets.
+set -euo pipefail
+dir="$PWD/out/upstream"
+mkdir -p "$dir"
+revision=d5bc26d235f2f4c887d401201557d997830e82cf
+test "$(git -C out/chat-ui rev-parse HEAD)" = "$revision"
+echo "Chat UI $revision"
+(cd out && sha256sum -c client-linux-x64.tar.gz.sha256 && tar xzf client-linux-x64.tar.gz && sha256sum -c SHA256SUMS)
+test -x out/native
+export HOST=127.0.0.1 PORT=5199 PUBLIC_ORIGIN=http://127.0.0.1:5199
+export PUBLIC_APP_ASSETS=chatui PUBLIC_APP_NAME=ChatUI LOG_LEVEL=warn
+export MONGODB_URL=mongodb://127.0.0.1:8790 MONGODB_DB_NAME=nona_chat_ci MONGODB_DIRECT_CONNECTION=true
+export OPENAI_BASE_URL=http://127.0.0.1:8788/v1 OPENAI_API_KEY=local-test-only
+export COOKIE_NAME=hf-chat COOKIE_SECURE=false COOKIE_SAMESITE=lax
+export ADMIN_CLI_LOGIN=false OPENID_CLIENT_ID='' ENABLE_CONFIG_MANAGER=false
+export MCP_SERVERS='[]' LLM_ROUTER_ROUTES_PATH='' LLM_ROUTER_ARCH_BASE_URL='' LLM_SUMMARIZATION=false
+export TOKENIZERS_PARALLELISM=false HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1
+export LANG=C.UTF-8 GDK_BACKEND=x11 GSK_RENDERER=cairo
+
+model=''
+server=''
+cleanup() {
+  local result=$?
+  if (( result )); then
+    # Report startup error categories, keeping credentials and URLs private.
+    if [[ -s "$dir/server.log" ]]; then
+      grep -Eo 'Listening on|[[:alnum:]_]+Error|EADDRINUSE|ECONNREFUSED|ETIMEDOUT|ERR_[A-Z_]+' "$dir/server.log" | tail -15 || true
+    fi
+    for file in "$dir/model.log" "$dir/first.log" "$dir/second.log"; do
+      if [[ -f "$file" ]]; then tail -25 "$file"; fi
+    done
+  fi
+  for process in "$server" "$model"; do
+    if [[ -n "$process" ]]; then
+      kill "$process" 2>/dev/null || true
+      wait "$process" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT
+ready() {
+  local url=$1 pid=$2 seconds=$3
+  for ((i=0; i<seconds; i++)); do
+    if ! kill -0 "$pid"; then echo "Service exited before $url was ready" >&2; return 1; fi
+    if curl --max-time 2 -fs "$url" | grep -Fq 'HuggingFaceTB/SmolLM2-135M-Instruct'; then return; fi
+    sleep 1
+  done
+  echo "Service did not load the pinned model at $url" >&2
+  return 1
+}
+
+python3 -B -u ci/inference.py "$dir" >"$dir/model.log" 2>&1 &
+model=$!
+ready "$OPENAI_BASE_URL/models" "$model" 240
+export NODE_ENV=production
+(cd out/chat-ui && npm run build)
+(cd out/chat-ui && exec node server.js) >"$dir/server.log" 2>&1 &
+server=$!
+ready "$PUBLIC_ORIGIN/api/v2/models" "$server" 90
+timeout -k 5 150 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/live-gtk.sh
+kill -0 "$server"
+kill -0 "$model"

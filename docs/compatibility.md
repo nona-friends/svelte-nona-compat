@@ -10,10 +10,24 @@ message counts, pages, active paths, existing forks, drafts, model selection for
 new chats, multipart sends, incremental JSONL replies and a separate stop request.
 The [GTK network scenario](../ci/network.sh) uses an isolated [HTTP service](../ci/fixture.py)
 with synthetic replies and server-side history retained across client restarts.
+On the second launch the server requires the original session cookie. The test
+copies the answer out of the actual text view with trace disabled.
 The [API tests](../client/api.test.mjs) also check error handling and malformed
 branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
+
+**Upstream integration check.** The hosted [upstream job](../.github/workflows/native.yml)
+extracts the archive produced by the desktop job, verifies it and starts
+[Chat UI at the pinned revision](https://github.com/huggingface/chat-ui/tree/d5bc26d235f2f4c887d401201557d997830e82cf)
+with a fresh MongoDB service. The isolated [CPU inference endpoint](../ci/inference.py)
+loads [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac)
+from a fixed revision after checking the weight digest. Its model output is
+decoded independently from generated token IDs. [The comparison](../ci/compare.py)
+requires a prefix copied during generation, the full reply in GTK before and
+after relaunch and matching messages retrieved from the Chat UI API.
+This is a test specification. Check the run on the exact PR commit for its
+outcome. The model and server are test dependencies and stay out of the archive.
 
 **Offline baseline.** The [local GTK scenario](../ci/scenario.sh) covers two
 in-memory conversations, the original alternative picker, draft recovery and
