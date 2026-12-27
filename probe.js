@@ -69,7 +69,9 @@ const app = mount({ Window, Element }, App)
 assert(win.opened, 'Window never opened')
 const editor = visible().find(w => w.kind === 'entry')
 assert(editor, 'Missing editor')
+assert(editor.props.accessibleName === 'Alternative reply', 'Missing native input name')
 check({
+  disabled: name => assert(button(name).props.enabled === false, 'Unexpectedly enabled ' + name),
   expect: text => assert(view().includes(text), 'Missing ' + text + ' in ' + view()),
   missing: text => assert(!view().includes(text), 'Unexpected ' + text + ' in ' + view()),
   click(label) {

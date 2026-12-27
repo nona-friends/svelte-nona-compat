@@ -14,7 +14,7 @@ function template(html) {
     if (node.type !== 'RegularElement') throw new Error('Unsupported template ' + node.type)
     const props = {}
     for (const a of node.attributes) {
-      if (a.type !== 'Attribute' || !['class', 'value', 'disabled'].includes(a.name)) {
+      if (a.type !== 'Attribute' || !['class', 'value', 'disabled', 'aria-label'].includes(a.name)) {
         throw new Error('Unsupported attribute ' + a.name)
       }
       props[a.name] = a.value === true ? true : a.value.map(value => value.data).join('')

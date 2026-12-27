@@ -78,7 +78,7 @@
     <p>Assistant: {path[3].content}</p>
     <Alternatives message={path[3]} alternatives={choices} onshowAlternateMsg={(event) => selected = event.id} />
     <p>Write an alternative reply or copy the selected one.</p>
-    <input value={draft} oninput={(event) => draft = event.target.value} />
+    <input aria-label="Alternative reply" value={draft} oninput={(event) => draft = event.target.value} />
     <section>
         <button onclick={() => draft = path[3].content}>Copy reply</button>
         <button onclick={saveReply} disabled={!valid}>Save as branch</button>

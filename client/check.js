@@ -1,6 +1,11 @@
-export function check({ click, input, expect, missing }) {
+export function check({ click, input, expect, missing, disabled }) {
     expect("A weekend in Lisbon");
     expect("morning ferry");
+    disabled("Previous");
+    disabled("Save as branch");
+    input("x".repeat(73));
+    disabled("Save as branch");
+    click("Clear draft");
     click("Next");
     expect("tile museum");
     missing("morning ferry");
@@ -15,6 +20,8 @@ export function check({ click, input, expect, missing }) {
     click("Save as branch");
     expect("Assistant: Walk to the market.");
     expect("4 / 4");
+    disabled("Next");
+    disabled("Clear draft");
     click("Previous");
     expect("picnic");
     click("Team lunch");

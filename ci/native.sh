@@ -15,13 +15,5 @@ echo "client=$(git rev-parse HEAD) compiler=$revision"
 sha256sum out/client.js
 timeout -k 15 600 node out/nona/dist/cli.js build out/client.js --target linux-x64 -o out/native
 file out/native | grep -E 'ELF 64-bit.*x86-64'
-(cd out && sha256sum native > SHA256SUMS && cat SHA256SUMS)
-cp out/SHA256SUMS out/receipts/
-cp out/nona/LICENSE out/LICENSE.nona
-cp out/nona/THIRD_PARTY_NOTICES.md out/
-# Include the pinned client license and dependency notices with the executable.
-mkdir -p out/licenses
-shopt -s nocaseglob nullglob
-cp client/upstream/license* out/licenses/
-cp --parents node_modules/*/license* node_modules/@*/*/license* out/licenses/
-(cd out && tar -czf client-linux-x64.tar.gz native SHA256SUMS LICENSE.nona THIRD_PARTY_NOTICES.md licenses)
+bash ci/archive.sh
+cat out/SHA256SUMS

@@ -5,6 +5,22 @@ with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releas
 Navigate alternatives, switch between two local conversations and save a draft
 as a new reply. The session is offline and makes no calls to a model or server.
 
+## Local GTK check
+
+The check selected the second answer, entered `Walk to the market.`, switched to another conversation and returned. It saved the recovered draft as a fourth answer and verified both directions of the original branch picker. The new answer and its counter are visible below.
+
+![Chat UI's native branch editor on Ubuntu with GTK 4](docs/gtk.png)
+
+On December 27, 2026, the headless interaction test passed under Node.js
+22.22.3 and as a Nona Windows x64 executable. The GUI was cross-compiled
+with Node.js 26.9.0 and [Nona source at 3a78512](https://github.com/nona-friends/nona/tree/3a785121c27273241c9b92d2efe42c8dbde96958).
+On Ubuntu 24.04 in WSL 1, the [interaction script](ci/scenario.sh)
+passed with GTK 4.14.5, Xvfb, Openbox and xdotool. Alt+F4 closed the window
+once and the process exited successfully. The screenshot and ELF digest
+refer to this local run. Hosted checks have their own logs.
+
+Local ELF SHA-256 is `5a8f0711ac62978818cc42add6079cb0e47e8c27ba9c8f23503cf45abd5ec08b`.
+
 ## Try the client
 
 On Ubuntu 24.04 x86-64 install GTK 4 and fonts. Download the

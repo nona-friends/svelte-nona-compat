@@ -11,7 +11,9 @@ function label(node) {
 
 function properties(node, kind) {
   const p = node.props
-  if (kind === 'entry') return { text: p.value ?? '', width: 'fill', height: 40 }
+  if (kind === 'entry') {
+    return { text: p.value ?? '', accessibleName: p['aria-label'] ?? '', width: 'fill', height: 40 }
+  }
   if (kind === 'button') {
     return { text: label(node), enabled: !(node.disabled || p.disabled), width: p.width ?? 170, height: 40 }
   }
