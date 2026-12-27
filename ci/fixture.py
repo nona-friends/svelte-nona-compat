@@ -43,7 +43,8 @@ def defaults():
 
 
 download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
-profiles = {cookie: defaults() for cookie in [guest, *download_accounts.values()]}
+history_account = 'history=' + nonce
+profiles = {cookie: defaults() for cookie in [guest, history_account, *download_accounts.values()]}
 settings_writes = 0
 
 
@@ -88,6 +89,21 @@ saved_chat['messages'][1]['files'] = [
 trace = dict(format='chat-ui-conversation-trace', version=1, exportedAt='2026-01-02T03:04:05.000Z',
              conversation=saved_chat, services=[], artefacts=[], agentRuns=[], agentCalls=[],
              sources=[], files=[], toolImages=[])
+
+# A disposable history with two distinct conversations named "Expedition".
+# The last row of page one also occurs on page two, as can happen when a
+# conversation moves in the upstream updatedAt order during pagination.
+history = {}
+for index in range(9):
+    key = f'{1000 + index:024x}'
+    title = 'Expedition' if index in (0, 6) else 'Journal ' + str(index)
+    root = str(uuid.uuid4())
+    record = dict(id=key, title=title, model=models[0], rootMessageId=root,
+                  updatedAt=f"2026-02-{21 - index:02d}T13:30:00.000Z",
+                  messages=[dict(id=root, content="", **{"from": "system"}, children=[], ancestors=[])])
+    add(record, root, 'user', 'Expedition entry ' + str(index) + ' ' + nonce)
+    history[key] = record
+history_ids = list(history)
 
 
 def archive():
@@ -137,6 +153,27 @@ class Handler(BaseHTTPRequestHandler):
         global session_opened, settling
         path = self.path
         cookie = self.headers.get('Cookie')
+        listing = prefix + '/api/v2/conversations'
+        start_history = tmp / 'start-history'
+        issue_history = not cookie and path == listing + '?p=0' and start_history.exists()
+        if issue_history:
+            start_history.unlink()
+            cookie = history_account
+        if cookie == history_account and path.startswith(listing):
+            if path in (listing + '?p=0', listing + '?p=1'):
+                first = path.endswith('0')
+                group = list(history.values())[:5] if first else list(history.values())[4:]
+                rows = [dict(id=r['id'], _id=r['id'], title=r['title'], model=r['model'],
+                             updatedAt=r['updatedAt']) for r in group]
+                meta = {f'conversations.{i}.updatedAt': ['Date'] for i in range(len(rows))}
+                more = first and len(history) > 5
+                print('PASS history page', path[-1], len(rows), 'of', len(history))
+                return self.reply(dict(json=dict(conversations=rows, hasMore=more), meta=dict(values=meta, v=1)),
+                                  init=cookie if issue_history else None)
+            key = path.split('/')[-1]
+            if path == listing + '/' + key and key in history:
+                return self.reply(dict(json=history[key]))
+            return self.reply({}, 404)
         if path == prefix + '/api/v2/conversations?p=0':
             # Trace starts intentionally ignore CLI credentials. Only a single
             # marked bootstrap may reissue the synthetic cookie after a restart.
@@ -207,6 +244,37 @@ class Handler(BaseHTTPRequestHandler):
                 print("PASS stop settled after refresh")
             return self.reply(dict(json=chats[key]))
         return self.reply({}, 404)
+
+    def do_DELETE(self):
+        if self.headers.get('Cookie') != history_account or self.headers.get('Origin') != origin:
+            return self.reply({}, 403)
+        assert int(self.headers.get('Content-Length', 0)) == 0
+        listing = prefix + '/api/v2/conversations'
+        with (tmp / 'history-calls').open('a') as stream:
+            print(self.path, file=stream)
+        if self.path == listing:
+            # This endpoint must clear the complete account, even if the
+            # native list was filtered upon opening the confirmation.
+            assert len(history) == 7 and history_ids[6] not in history and history_ids[1] not in history
+            count = len(history)
+            history.clear()
+            print('PASS cleared disposable history', count)
+            return self.reply(dict(json=count))
+        if self.path == listing + '/' + history_ids[1] and history_ids[1] in history:
+            # MongoDB deletion can precede a failing awaited cleanup call.
+            del history[history_ids[1]]
+            print('PASS committed before error')
+            return self.reply({}, 500)
+        if self.path != listing + '/' + history_ids[6] or history_ids[6] not in history:
+            return self.reply({}, 404)
+        if not (tmp / 'denied-once').exists():
+            (tmp / 'denied-once').touch()
+            print('PASS history delete refused')
+            return self.reply({}, 503)
+        del history[history_ids[6]]
+        assert history_ids[0] in history
+        print('PASS removed second Expedition')
+        return self.reply(dict(json=dict(success=True)))
 
     def do_PATCH(self):
         if self.headers.get('Cookie') != guest or self.headers.get('Origin') != origin:

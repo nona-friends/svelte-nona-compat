@@ -149,5 +149,33 @@ open_client "$base" "$dir/settings-restart.log"
 wait_for_text "$receipt"
 press_at 382 701
 python3 -B ci/check_settings.py created
+python3 -B ci/check_history.py before
+sleep .5
+press_at 724 219
+sleep .75
+scrot -o "$dir/history-list.png"
+press_at 858 217
+sleep .25
+press_at 98 289
+sleep .25
+python3 -B ci/check_history.py kept
+press_at 858 217
+sleep .25
+press_at 264 289
+python3 -B ci/check_history.py one
+sleep .35
+press_at 668 47
+sleep .25
+scrot -o "$dir/history-all.png"
+press_at 264 289
+python3 -B ci/check_history.py empty
+close_client
+open_client "$base" "$dir/empty.log"
+sleep .8
+press_at 724 219
+sleep .5
+scrot -o "$dir/history-empty.png"
+python3 -B ci/check_history.py empty
 close_client
 echo 'PASS server preferences and new conversation after native restart'
+echo 'PASS confirmed single and bulk removal in the disposable Chat UI guest session'

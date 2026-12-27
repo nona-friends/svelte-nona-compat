@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createClient, messagePath } from './api.js'
+import { historyPage, historyDetail, historyGroup, historyTitle, rowsPerPage } from './history.js'
 
 const chatId = '0123456789abcdef01234567'
 const root = '01d72154-57fe-49f4-b593-c99e385a73cc'
@@ -38,6 +39,9 @@ const pages = [
   [{ id: chatId, title: 'Café [notes]' }, { id: oldest, title: 'Café [notes]' }]
 ]
 const abortSearch = new AbortController()
+const abortDelete = new AbortController()
+const owned = [pages[0][0], pages[0][1], pages[1][1]]
+const deletes = []
 const generated = structuredClone(initial)
 function append(parent, from, content) {
   const id = crypto.randomUUID()
@@ -68,6 +72,9 @@ async function serve(req, res) {
     return json(list)
   }
   const route = req.method + ' ' + req.url
+  if (route === 'GET /chat/api/v2/conversations?p=0' && req.headers.cookie === 'session=history') {
+    return json({ json: { conversations: owned, hasMore: false } })
+  }
   if (/^GET \/chat\/api\/v2\/conversations\?p=[01]$/.test(route) &&
       (req.headers.authorization || ['session=search', 'session=cancel', 'session=repeat'].includes(req.headers.cookie))) {
     if (req.headers.authorization) assert.equal(req.headers.authorization, 'Bearer test-token')
@@ -139,6 +146,34 @@ async function serve(req, res) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const body = Buffer.concat(chunks)
+  if (req.method === 'DELETE') {
+    assert.equal(body.length, 0)
+    assert.equal(req.headers['content-type'], undefined)
+    const path = '/chat/api/v2/conversations'
+    const all = req.url === path
+    if (!all) assert.match(req.url, /^\/chat\/api\/v2\/conversations\/[a-f0-9]{24}$/)
+    deletes.push(req.url)
+    if (req.headers.cookie === 'session=denied') {
+      res.writeHead(403)
+      return res.end('private conversation')
+    }
+    if (req.headers.cookie === 'session=ambiguous') return json({ json: all ? { success: true } : 1 })
+    if (req.headers.cookie === 'session=aborted') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.write('{"json":')
+      abortDelete.abort()
+      return
+    }
+    assert.equal(req.headers.cookie, 'session=history')
+    if (all) return json({ json: owned.splice(0).length })
+    const index = owned.findIndex(row => row.id === req.url.slice(path.length + 1))
+    if (index < 0) {
+      res.writeHead(404)
+      return res.end('missing conversation')
+    }
+    owned.splice(index, 1)
+    return json({ json: { success: true } })
+  }
   if (route === 'PATCH /chat/api/v2/conversations/' + chatId) {
     assert.equal(req.headers.cookie, 'session=updated')
     assert.equal(req.headers['content-type'], 'application/json')
@@ -229,6 +264,16 @@ try {
   assert.equal(first.conversations[0].id, chatId)
   assert.equal(first.conversations[0]._id, chatId)
   assert.equal(first.conversations[0].updatedAt.toISOString(), timestamp)
+  assert.equal(historyDetail(first.conversations[0]), '2026-12-27 01:02 UTC   ·   ' + chatId)
+  assert.equal(historyDetail({ id: oldest, updatedAt: 'bad' }), 'Date unavailable   ·   ' + oldest)
+  const today = new Date('2026-12-27T01:02:03.000Z')
+  const group = day => historyGroup({ updatedAt: new Date(2026, 11, day, 12) }, new Date(2026, 11, 27, 12))
+  assert.equal(historyGroup({ updatedAt: timestamp }, today), 'Today')
+  assert.equal(group(26), 'This week')
+  assert.equal(group(20), 'This month')
+  assert.equal(group(-3), 'Older')
+  assert.equal(historyGroup({}), '')
+  assert.equal(historyTitle({ title: 'title\nline\0' }), 'title line�')
   assert.equal(first.hasMore, true)
   assert.deepEqual(await api.list(1), { conversations: [], hasMore: false })
   const chat = await api.get(chatId)
@@ -273,6 +318,14 @@ try {
   await assert.rejects(api.list(8), /Invalid Chat UI response/)
   await assert.rejects(api.list(9), /too large/)
   const search = createClient(base, { cookie: 'session=search' })
+  const rows = await search.history()
+  assert.deepEqual(rows, [...pages[0], pages[1][1]])
+  assert.deepEqual(historyPage(rows, ' CAFÉ [N ', 0).items.map(row => row.id), [chatId, oldest])
+  assert.equal(historyPage(rows, 'absent', 0).summary, 'No matching conversations')
+  assert.equal(historyPage([], '', 0).summary, 'No conversations yet.')
+  const full = Array.from({ length: rowsPerPage }, (_, i) => ({ id: String(i), title: 'Page one' }))
+  assert.deepEqual(historyPage([...full, ...rows], '', rowsPerPage).items, rows)
+  assert.equal(historyPage(full, '', rowsPerPage).first, 0)
   const matches = await search.search('  CAFÉ [nOT  ')
   assert.deepEqual(matches, { conversations: [pages[0][0], pages[1][1]], hasMore: false })
   assert.deepEqual((await search.search('.*')).conversations, [])
@@ -281,6 +334,8 @@ try {
   await assert.rejects(repeat.search('nothing'), /pagination did not advance/)
   const cancel = createClient(base, { cookie: 'session=cancel' })
   await assert.rejects(cancel.search('Café', abortSearch.signal), { name: 'AbortError' })
+  await assert.rejects(repeat.history(), /pagination did not advance/)
+  await assert.rejects(search.history(abortSearch.signal), { name: 'AbortError' })
   for (const title of ['Café <ThInK>ideas</think>', 'Empty', 'No content', 'ü'.repeat(100)]) {
     const saved = await api.rename(chatId, '   ' + title + '  ')
     assert.equal(saved, title.startsWith('Café') ? 'Café ideas' : title)
@@ -292,7 +347,32 @@ try {
   const token = createClient(base, { token: 'test-token' })
   assert.equal((await token.models())[0].id, model)
   assert.deepEqual((await token.search('unrel')).conversations, [pages[0][1]])
+  assert.deepEqual(await token.history(), rows)
+  const owner = createClient(base, { cookie: 'session=history' })
+  const denied = createClient(base, { cookie: 'session=denied' })
+  const ambiguous = createClient(base, { cookie: 'session=ambiguous' })
+  const interrupted = createClient(base, { cookie: 'session=aborted' })
+  await assert.rejects(denied.deleteConversation(chatId), { status: 403, message: 'Chat UI HTTP 403' })
+  await assert.rejects(denied.deleteAll(), { status: 403, message: 'Chat UI HTTP 403' })
+  await assert.rejects(ambiguous.deleteConversation(chatId), /Invalid Chat UI response/)
+  await assert.rejects(ambiguous.deleteAll(), /Invalid Chat UI response/)
+  await assert.rejects(interrupted.deleteAll(abortDelete.signal), { name: 'AbortError' })
+  assert.equal(deletes.length, 5)
+  assert.deepEqual(await owner.history(), rows)
+  await owner.deleteConversation(oldest)
+  assert.deepEqual(await owner.history(), pages[0])
+  await assert.rejects(owner.deleteConversation(oldest), { status: 404, message: 'Chat UI HTTP 404' })
+  assert.equal(await owner.deleteAll(), 2)
+  assert.deepEqual(await owner.history(), [])
+  assert.equal(await owner.deleteAll(), 0)
+  assert.equal(deletes.length, 9)
   const before = calls
+  await assert.rejects(token.deleteConversation(chatId), /session/)
+  await assert.rejects(token.deleteAll(), /session/)
+  await assert.rejects(owner.deleteConversation('shareId'), /ID/)
+  await assert.rejects(owner.deleteConversation(''), /ID/)
+  await assert.rejects(owner.deleteConversation(chatId, abortDelete.signal), { name: 'AbortError' })
+  await assert.rejects(owner.deleteAll(abortDelete.signal), { name: 'AbortError' })
   await assert.rejects(token.create(model), /session/)
   await assert.rejects(token.rename(chatId, 'Not allowed'), /session/)
   await assert.rejects(token.send(chatId, { id: answer.id, is_retry: true }), /session/)
@@ -357,4 +437,4 @@ try {
   server.close()
   if (failure) throw failure
 }
-console.log('PASS Chat UI history, title search, rename, sessions, branch generation and stop')
+console.log('PASS Chat UI history, title search, rename, deletion, sessions, branch generation and stop')

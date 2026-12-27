@@ -26,6 +26,32 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Conversation history
+
+Choose **History** to retrieve the conversation index from the current
+server. It loads pages in server order with a 32 MiB total response limit,
+keeping the first occurrence of each ID. **Search history** filters titles
+on the device. **Previous page** and **Next page** show six rows at a time.
+Use **Refresh history** to pick up changes made on another device.
+
+**Open** loads the selected thread. Rolling date groups, UTC timestamps
+and conversation IDs help distinguish identical titles. The composer draft,
+attachments and branch selection follow the conversation ID while the
+session is open. A successful switch to a different server clears them.
+
+**Delete** opens a [confirmation](../docs/history-confirm.png) with the
+server address and conversation ID. **Keep chat** cancels without sending
+a request. **Delete chat** removes that conversation. **Delete all** has
+a separate confirmation and applies to the entire connected account or
+guest session, including managed conversations, other pages and titles
+outside the search. Choose **Keep all** to cancel. Deletions are permanent.
+Bearer sessions cannot delete.
+
+If a deletion times out or the server reports an error, the server may
+already have removed the data. The client never retries automatically.
+Refresh the history before trying again. Returning immediately to chat
+clears the old view until the server index is read again.
+
 ### Files and exports
 
 Choose **Files** after connecting. Use **Previous file** and **Next file** to

@@ -8,6 +8,8 @@
   import { supportsTools } from './tools.js'
   import { formatTools } from './tool-display.js'
   import { choices, downloadWriter } from './files.js'
+  import HistoryRow from './history-row.svelte'
+  import { historyPage, historyDetail, historyTitle, rowsPerPage } from './history.js'
 
   let { endpoint = '', credentials = {}, testSession = false, chooseFile, chooseFolder } = $props()
   let server = $state(endpoint)
@@ -71,6 +73,16 @@
 
   let settingsOpen = $state(false)
   let filesOpen = $state(false)
+  let historyOpen = $state(false)
+  let historyRows = $state.raw(null)
+  let historyQuery = $state('')
+  let historyOffset = $state(0)
+  let historyView = $derived(historyPage(historyRows ?? [], historyQuery, historyOffset))
+  let confirmation = $state.raw(null)
+  let deleting = $state(false)
+  let uncertainDelete = $state(false)
+  let tokenSession = $derived(!!credentials.token)
+  let current = $derived(conversation?.id)
   let downloads = $state.raw([])
   let selectedFile = $state(0)
   let download = $derived(downloads[selectedFile])
@@ -256,7 +268,9 @@
     clearTimeout(previous.timeout)
     previous.controller.abort()
     busy = false
-    status = settingsOpen ? 'Operation interrupted. Reload settings to check what was saved.' : reason
+    status = deleting ? 'Deletion interrupted. Refresh history to check the server.' :
+      settingsOpen ? 'Operation interrupted. Reload settings to check what was saved.' : reason
+    deleting = false
   }
   $effect(() => () => stop('Closed'))
 
@@ -303,10 +317,12 @@
         : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.'
           : error.status === 403 ? ' · Access denied.' : error.status === 429 ? ' · Rate limit reached.' : '')
         : 'Request failed. Check the server address, connection and Chat UI version.'
-      if (stale) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
+      if (deleting) status += ' Refresh history to check the server.'
+      else if (stale && !historyOpen) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
     } finally {
       clearTimeout(task.timeout)
       if (active()) {
+        deleting = false
         generation = null
         request = null
         busy = false
@@ -317,6 +333,9 @@
   function changeServer(value) {
     if (locked || navigating) return
     if (connected) {
+      // Hide the disconnected session immediately. Retain its drafts and
+      // client until a different server connects successfully, so retyping
+      // the original URL or a failed connection never erases local work.
       remember()
       connected = false
       history = []
@@ -326,13 +345,15 @@
       title = ''
       filter = ''
       position = -1
-      session = null
+      directory = ''
+      filename = ''
       huggingChat = null
       savedSettings = null
       install(null)
     }
     server = value
-    status = 'Connect to this server to load its conversations.'
+    status = session ? 'Connecting to a different server will clear drafts from this session.'
+      : 'Connect to this server to load its conversations.'
   }
 
   function remember() {
@@ -340,6 +361,17 @@
     const key = draftScope + '/' + conversation.id
     saveComposerDraft(key, { draft, files, paperQuotes: [], dashboardViews: [] })
     selections.set(key, { selected: path[cursor]?.id, leaf: path.at(-1)?.id })
+  }
+  function forget(id) {
+    const key = draftScope + '/' + id
+    takeComposerDraft(key)
+    selections.delete(key)
+    // Do not use show(): it would put the erased composer back in the store.
+    if (current === id) install(null)
+  }
+  function clearDrafts() {
+    for (const key of selections.keys()) takeComposerDraft(key)
+    selections.clear()
   }
   function install(next, selected, leaf) {
     const chain = next ? messagePath(next, leaf) : []
@@ -378,6 +410,125 @@
       : next ? 'Conversation loaded' : 'No conversations yet.'
   }
 
+  // A complete index replaces the paged cursor atomically. The open thread
+  // and its composer follow its ID across renames and server reordering.
+  function setHistory(rows) {
+    historyRows = rows
+    history = rows
+    page = 0
+    more = false
+    filter = ''
+    position = rows.findIndex(row => row.id === current)
+    if (!conversation) return
+    if (position < 0) {
+      // A moving page boundary can temporarily hide a chat. Its local draft
+      // survives unless this client received a deletion acknowledgement.
+      remember()
+      install(null)
+    } else if (conversation.title !== rows[position].title) {
+      conversation = { ...conversation, title: rows[position].title }
+    }
+  }
+  function reloadHistory(initial = false) {
+    if (!historyOpen || busy || confirmation) return
+    historyRows = null
+    run('Loading history…', async (signal, active) => {
+      const rows = await session.history(signal)
+      if (!active()) return
+      setHistory(rows)
+      uncertainDelete = false
+      if (initial && position >= 0) historyOffset = Math.floor(position / rowsPerPage) * rowsPerPage
+      else historyOffset = historyView.first
+      status = initial ? 'History loaded' : 'History refreshed'
+    })
+  }
+  function openHistory() {
+    if (navigating || !connected) return
+    historyQuery = ''
+    historyOffset = 0
+    historyOpen = true
+    reloadHistory(true)
+  }
+  function closeHistory() {
+    historyOpen = false
+    historyRows = null
+    historyQuery = ''
+    if (uncertainDelete) {
+      // The database can commit before the server reports an error. Do
+      // not allow any stale thread or index to be used after returning.
+      remember()
+      install(null)
+      title = ''
+      history = []
+      position = -1
+      more = false
+      page = 0
+      status = 'Deletion unconfirmed. Reopen History to check the server.'
+      return
+    }
+    status = conversation ? 'Conversation loaded' : history.length ? 'Choose a conversation from History.' : 'No conversations yet.'
+  }
+  function openRow(row) {
+    if (busy || confirmation || !historyRows?.includes(row)) return
+    const index = historyRows.indexOf(row)
+    run('Loading conversation…', async (signal, active) => {
+      const chat = await session.get(row.id, signal)
+      if (!active()) return
+      closeHistory()
+      title = ''
+      show(chat, index)
+    })
+  }
+  function askDelete(row) {
+    if (busy || confirmation || tokenSession || !historyRows?.includes(row) || row.shared) return
+    confirmation = { kind: 'one', row, server: scope }
+    status = 'Only the conversation with this ID will be removed.'
+  }
+  function askDeleteAll() {
+    if (busy || confirmation || tokenSession || !historyRows?.length) return
+    confirmation = { kind: 'all', server: scope }
+    status = 'This applies to every conversation in the connected account or guest session.'
+  }
+  function keepHistory() {
+    confirmation = null
+    status = 'Deletion cancelled'
+  }
+  function confirmDelete() {
+    const target = confirmation
+    const rows = historyRows
+    if (busy || tokenSession || !target || !rows || target.server !== scope) return
+    const all = target.kind === 'all'
+    if (!all && !rows.includes(target.row)) return
+    // Disarm before dispatch. A timeout or failed response might follow
+    // a committed delete. Require a fresh index and a new confirmation.
+    confirmation = null
+    historyRows = null
+    deleting = true
+    uncertainDelete = true
+    run(all ? 'Deleting all conversations…' : 'Deleting conversation…', async (signal, active) => {
+      if (all) {
+        const count = await session.deleteAll(signal)
+        if (!active()) return
+        clearDrafts()
+        install(null)
+        setHistory([])
+        historyQuery = ''
+        title = ''
+        status = 'Deleted ' + count + (count === 1 ? ' conversation' : ' conversations')
+      } else {
+        const id = target.row.id
+        await session.deleteConversation(id, signal)
+        if (!active()) return
+        if (current === id) title = ''
+        forget(id)
+        setHistory(rows.filter(row => row.id !== id))
+        status = 'Conversation deleted'
+      }
+      uncertainDelete = false
+      historyOffset = historyView.first
+    })
+  }
+
   function connect() {
     const url = server.trim()
     if (!url) return
@@ -398,11 +549,13 @@
         catch { /* Older servers may not expose a complete settings document. */ }
       }
       if (!active()) return
-      remember()
+      if (client === session) remember()
+      else clearDrafts()
       conversation = null
       if (client !== session) draftScope = process.getBuiltinModule('node:crypto').randomUUID()
       scope = url
       session = client
+      uncertainDelete = false
       history = listing.conversations
       more = listing.hasMore
       page = 0
@@ -676,7 +829,7 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={settingsOpen || filesOpen}>
+  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -705,6 +858,7 @@
   </section>
   <section>
     <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
+    <button class="compact" onclick={openHistory} disabled={!connected || navigating}>History</button>
     <button class="compact" onclick={openFiles} disabled={!connected || navigating}>Files</button>
   </section>
   <p class="hint">{attachments.length ? 'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
@@ -740,6 +894,49 @@
     <p class="hint">{credentials.token ? 'Read-only token session' : (caption(models[model]?.id) || 'No model selected')}</p>
     <button class="compact" onclick={preferences} disabled={!connected || navigating || !!credentials.token}>Settings</button>
   </section>
+  </div>
+  <div class="workspace" hidden={!historyOpen}>
+    <section class="toolbar">
+      <p class="heading">Conversation history</p>
+      <button disabled={busy || !!confirmation} onclick={() => reloadHistory()}>Refresh history</button>
+      <button disabled={busy || !!confirmation || tokenSession || !historyRows?.length} onclick={askDeleteAll}>Delete all</button>
+      <button disabled={!!confirmation} onclick={busy ? cancel : closeHistory}>{busy ? 'Cancel' : 'Back to chat'}</button>
+    </section>
+    <p class="hint">{status}</p>
+    <div hidden={!!confirmation}>
+      <section>
+        <p>Search history by title</p>
+        <input aria-label="Search history" value={historyQuery} disabled={busy || !historyRows}
+          oninput={e => { historyQuery = e.target.value; historyOffset = 0 }} />
+      </section>
+      <section>
+        <p>{historyRows ? historyView.summary : busy ? 'Waiting for the server…' : 'Refresh history to continue.'}</p>
+        <button disabled={busy || !historyView.first}
+          onclick={() => historyOffset = historyView.first - rowsPerPage}>Previous page</button>
+        <button disabled={busy || historyView.first >= historyView.last}
+          onclick={() => historyOffset = historyView.first + rowsPerPage}>Next page</button>
+      </section>
+      <HistoryRow item={historyView.items[0]} number="1" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[1]} number="2" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[2]} number="3" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[3]} number="4" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[4]} number="5" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[5]} number="6" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <p class="hint">{tokenSession ? 'Read-only token session' : 'Search filters titles on this device. Delete all always covers the entire history.'}</p>
+    </div>
+    <div hidden={!confirmation}>
+      <p class="heading">{confirmation?.kind === 'all' ? 'Delete all conversations?' : 'Delete this conversation?'}</p>
+      <p>{confirmation?.kind === 'all' ? 'Every chat on every page, including chats outside the current search.' :
+        historyTitle(confirmation?.row)}</p>
+      <p class="hint">{confirmation?.kind === 'all' ? 'Includes managed conversations and chats added since the last refresh.' :
+        historyDetail(confirmation?.row)}</p>
+      <p>{'Server · ' + caption(confirmation?.server)}</p>
+      <p class="hint">This permanently removes messages, stored files and local drafts. This cannot be undone.</p>
+      <section>
+        <button onclick={keepHistory}>{confirmation?.kind === 'all' ? 'Keep all' : 'Keep chat'}</button>
+        <button onclick={confirmDelete}>{confirmation?.kind === 'all' ? 'Confirm all' : 'Delete chat'}</button>
+      </section>
+    </div>
   </div>
   <div class="workspace" hidden={!filesOpen}>
     <section class="toolbar">

@@ -28,6 +28,18 @@ branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
 
+**History and removal, partial.** The [history scenario](../ci/history.sh)
+reads two overlapping pages, distinguishes [equal titles](history-list.png)
+by ID, restores a draft and tests [single](history-confirm.png) and bulk
+confirmations in a disposable session. A 503 precedes a rejected write.
+A separate 500 follows a committed deletion. The restarted client sees
+the surviving conversations and then an empty history after bulk removal.
+[API tests](../client/api.test.mjs) check read-only sessions, date cutoffs,
+duplicate IDs across pages and missing acknowledgements. The hosted
+[readback](../ci/check_history.py) still needs a successful run against
+the pinned server. Managed sessions, concurrent edits and comparison with
+the upstream sidebar remain open.
+
 **Tool selection and results.** The [GTK scenario](../ci/network.sh) checks
 model preference overrides and configured server selection. The controlled
 Chat UI service invokes a separate [MCP endpoint](../ci/mcp_fixture.py) over
@@ -117,8 +129,8 @@ each level. [buildSubtree][u2] by itself ends at the selected node.
 | --- | --- | --- |
 | Startup · [layout loader][u3], [flags][u4] | Open. Load public config, user, flags, settings, models, history and configured MCP servers. | Start under a non-root base path. Check the configured app name, current identity, model and available controls. Restart with an unreachable server and recover without stale data. |
 | Sign-in · [welcome][u5], [auth][u6], [callback][u7], [logout][u8] | Open. The deployment controls OIDC, session cookies and return paths. Sign-out uses POST. | Compare a guest-enabled deployment with a login-required one. Cancel login, retry, return to the requested chat and sign out. Another account must never see the first account's drafts or history. |
-| History · [sidebar][u9], [list][u10] | Partial. Two fixed buttons only. The service sorts by update time and pages by `p` with `hasMore`. | Scroll across two pages. Verify the date groups, no duplicate titles for the same ID and correct selection for two chats with identical titles. |
-| Thread management · [actions][u11], [detail][u12], [application settings][u13] | Open. Rename via PATCH, delete one or all via DELETE. Keep read-only restrictions. | In a disposable account cancel both confirmations, rename a thread, reject a title over 100 characters, delete it and refresh. Check bulk removal separately. |
+| History · [sidebar][u9], [list][u10] | Partial. The client reads pages by `p` and `hasMore`, displays the date range and time per row, and searches titles across the snapshot. | Scroll across two pages. Verify the date groups, no duplicate titles for the same ID and correct selection for two chats with identical titles. |
+| Thread management · [actions][u11], [detail][u12], [application settings][u13] | Partial. Rename via PATCH, delete one or all via DELETE. Keep read-only restrictions. | In a disposable account cancel both confirmations, rename a thread, reject a title over 100 characters, delete it and refresh. Check bulk removal separately. |
 | Branches · [picker][u14], [path selection][u1], [sibling insertion][u15] | Partial. Local leaf switching and insertion only. Server-backed forks may occur at a user or assistant message. | Open a link with `leafId`, change an interior branch, verify its descendants and both disabled ends. Switch back and confirm the original descendants. |
 | Composer drafts · [draft store][u16], [thread page][u1] | Partial. Text only. The upstream in-memory store keeps up to 20 drafts, including files, dashboard views and paper quotes. | Switch between threads with different unfinished attachments. Restore each once, clear it and return. Check oldest-draft eviction after 21 nonempty drafts. |
 | Home and incoming links · [home][u17], [link parameters][u18], [confirmation][u19] | Open. Handle model, prompt, attachment and MCP requests, plus the optional ML preset. | Open a text-prefill link, then a link with an untrusted attachment. Cancel the prompt and confirm no file was loaded or sent. Verify one-time handling after navigation. |

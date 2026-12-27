@@ -6,6 +6,13 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+Open [History](client/README.md#conversation-history) to search all pages by
+title. The timestamp and ID distinguish conversations with identical names.
+The [GTK test](ci/history.sh) checks overlapping pages, draft restoration,
+single and bulk deletion, cancellation, server errors and restart.
+
+![Two matching conversations in the native history panel](docs/history-list.png)
+
 Use [Files](client/README.md#files-and-exports) to save a conversation with
 all its branches or an attachment on the selected branch. Administrators
 can also request an account ZIP on deployments that allow data export.

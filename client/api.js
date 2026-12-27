@@ -298,9 +298,11 @@ export function createClient(base, options = {}) {
       requireShape(method === 'GET' && path.startsWith('/api/'), 'A Chat UI session is required for writes')
       headers.authorization = 'Bearer ' + token
     }
+    // The v2 DELETE routes take no payload. Origin applies to these
+    // mutations just as it does to the JSON and multipart writes.
+    if (method !== 'GET') headers.origin = url.origin
     if (body !== undefined) {
       requireShape(Buffer.byteLength(body) <= limit, 'Chat UI request too large')
-      headers.origin = url.origin
       headers['content-type'] = type
     }
     const response = await fetch(root + path, { method, headers, body, signal, redirect: 'manual' })
@@ -334,11 +336,35 @@ export function createClient(base, options = {}) {
     return data
   }
 
+  // The server exposes only page numbers. Moving chats can appear twice
+  // during a scan. Keep the first occurrence in the server's newest-first
+  // order, and never publish a partially loaded index as a complete one.
+  async function scanHistory(needle, signal) {
+    const conversations = []
+    const seen = new Set()
+    const budget = { remaining: 4 * limit }
+    for (let page = 0; ; page++) {
+      const data = await historyPage(page, signal, budget)
+      if (signal?.aborted) throw signal.reason
+      const before = seen.size
+      for (const item of data.conversations) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        if (!needle || item.title.toLowerCase().includes(needle)) conversations.push(item)
+      }
+      if (!data.hasMore) return conversations
+      requireShape(seen.size > before, 'Chat UI pagination did not advance')
+    }
+  }
+
   return {
     ...settingsApi(request, unpack, !!token),
     ...downloadsApi(request, objectId, shareId, !!token),
     list(page = 0, signal) {
       return historyPage(page, signal)
+    },
+    history(signal) {
+      return scanHistory('', signal)
     },
     async search(query, signal) {
       // The upstream index accepts only a page number. Filter titles on
@@ -346,22 +372,19 @@ export function createClient(base, options = {}) {
       requireShape(typeof query === 'string', 'Invalid Chat UI search')
       const needle = query.trim().toLowerCase()
       if (!needle) return historyPage(0, signal)
-      const conversations = []
-      const seen = new Set()
-      const budget = { remaining: 4 * limit }
-      for (let page = 0; ; page++) {
-        const data = await historyPage(page, signal, budget)
-        if (signal?.aborted) throw signal.reason
-        const before = seen.size
-        for (const item of data.conversations) {
-          // Active chats can move between pages ordered by update time.
-          if (seen.has(item.id)) continue
-          seen.add(item.id)
-          if (item.title.toLowerCase().includes(needle)) conversations.push(item)
-        }
-        if (!data.hasMore) return { conversations, hasMore: false }
-        requireShape(seen.size > before, 'Chat UI pagination did not advance')
-      }
+      return { conversations: await scanHistory(needle, signal), hasMore: false }
+    },
+    async deleteConversation(id, signal) {
+      requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
+      const response = await request('/api/v2/conversations/' + id, signal, { method: 'DELETE' })
+      requireShape(unpack(response).success === true)
+    },
+    async deleteAll(signal) {
+      // DELETE /api/v2/conversations returns a SuperJSON number, including
+      // zero. A missing body or a success object cannot confirm this action.
+      const response = await request('/api/v2/conversations', signal, { method: 'DELETE' })
+      requireShape(Number.isSafeInteger(response?.json) && response.json >= 0)
+      return response.json
     },
     async rename(id, value, signal) {
       requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
