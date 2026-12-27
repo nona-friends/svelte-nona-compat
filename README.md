@@ -1,11 +1,21 @@
 # svelte-nona-compat
 
-This preview compiles the [Hugging Face Chat UI branch picker](client/README.md)
+This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
-Navigate alternatives, switch between two local conversations and save a draft
-as a new reply. The session is offline and makes no calls to a model or server.
+Connect to a Chat UI deployment, browse conversations, navigate alternatives,
+select a model for a new chat and send a message. The [compatibility matrix](docs/compatibility.md)
+tracks the remaining work, including login, uploads, tools and model configuration.
 
-## Local GTK check
+![The GTK client after a streamed reply from a test server](docs/live.png)
+
+The [network check](ci/network.sh) passed on Ubuntu 24.04 in WSL 1 with GTK
+4.14.5 and Nona 0.38.0. A separate [test service](ci/fixture.py) checks the
+session cookie, model, parent and stop point. It waits for GTK to show the
+first token before finishing the reply. The test reopens the saved server
+conversation after restarting the executable. The service uses synthetic
+data. Actual model inference and the upstream deployment need separate verification.
+
+## Earlier offline check
 
 The check selected the second answer, entered `Walk to the market.`, switched to another conversation and returned. It saved the recovered draft as a fourth answer and verified both directions of the original branch picker. The new answer and its counter are visible below.
 
@@ -33,8 +43,10 @@ sha256sum -c SHA256SUMS
 ./native
 ```
 
-The executable needs no Node.js, browser or developer tools. The optional
-`--trace` argument logs visible text, including drafts, for the CI fixture.
+The executable needs no Node.js, browser or developer tools.
+Start with `./native --server https://your-chat-ui.example.org` to prefill the
+server or `./native --demo` for the offline editor. Use `--trace` only with
+the demo or synthetic test service. It can log drafts and conversations.
 
 ## Build from source
 
@@ -45,6 +57,7 @@ SDK on PATH. Only the last two commands require the SDK or GTK.
 npm ci
 npm run prepare:client
 npm test
+npm run test:consumer
 nona build out/client.js --target linux-x64 -o out/native
 ./out/native
 ```
@@ -52,7 +65,9 @@ nona build out/client.js --target linux-x64 -o out/native
 The preparation step verifies the pinned upstream files and Apache 2.0
 license. `npm test` builds both entries, drives the compiled components
 through an in-memory GUI and checks editor identity, independent drafts,
-navigation, insertion and cleanup. The same `out/probe.js` can be compiled
+navigation, insertion, asynchronous updates and cleanup. It also tests the
+API client over loopback HTTP. `npm run test:consumer` installs the package
+in a fresh project and builds the README example. The same `out/probe.js` can be compiled
 for Windows x64 as a headless check. The hosted workflow builds the pinned
 Nona source compiler, drives GTK under Xvfb and saves screenshots, process
 logs and a checksummed archive.
@@ -80,8 +95,8 @@ The package uses the pinned Svelte compiler and Svelte's reactivity
 runtime from the same release. The build converts static template literals
 to trees. The host implements their traversal and connects individual native
 events to compiled handlers. Supported cases include nested single-root
-components, props, state, derived values, text, buttons, single-line inputs
-and fixed row/column layouts. The preview assumes synchronous event-driven
-updates. General DOM, CSS, hydration, structural blocks, transitions and
+components, props, state, derived values, text, buttons, single-line inputs,
+text areas and fixed row/column layouts. Templates update after events,
+timers and asynchronous work. General DOM, CSS, hydration, structural blocks, transitions and
 SvelteKit routing are outside this subset. Compiler internals can change
 between releases.

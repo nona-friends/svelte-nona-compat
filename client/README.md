@@ -1,6 +1,42 @@
-# Hugging Face Chat UI branch editor
+# Hugging Face Chat UI on Nona
 
-This offline port uses the [Chat UI source at d5bc26d](https://github.com/huggingface/chat-ui/tree/d5bc26d235f2f4c887d401201557d997830e82cf).
+Start `./native`, enter the base URL of a compatible Chat UI deployment and
+choose **Connect**. You can also pass `--server https://your-chat-ui.example.org`.
+Include any base path. Use HTTPS for remote servers. HTTP is limited to loopback.
+The address is a Chat UI application URL, separate from its model provider URL.
+
+1. Use **Older chat** and **Newer chat** to navigate history. **Refresh** reads
+   the open conversation again. **Connect** reloads the list.
+2. Use **Prior turn** or **Later turn** to choose a message. The upstream
+   branch picker switches between siblings. Long transcripts have text pages.
+3. **Next model** selects the model for **New chat**. Type below the branch
+   picker and use **Send message**. New input goes to the end of the open branch.
+4. **Cancel** interrupts a request. During generation the client also asks
+   the server to stop. Acknowledgement can precede final persistence. Refresh
+   to see the saved result. Closing the window only disconnects the client.
+
+### Sessions and limits
+
+Guest access depends on the deployment. For an existing session, supply
+`NONA_CHAT_COOKIE` as a Cookie header value for the server specified with
+`--server`. Alternatively, `NONA_CHAT_TOKEN` allows read-only access to the
+conversation API. Use just one variable. The client locks the supplied
+address for authenticated sessions. The client does not follow redirects.
+It stores session cookies, draft text and branch selections in memory.
+After restarting, supply the same account session to retrieve its conversations.
+The synthetic test server keeps the same guest history for both launches.
+
+The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
+formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
+limit and operations time out after two minutes. Full sign-in, rich content,
+attachments, tools, search and remote branch editing are still open.
+Use `--trace` only with synthetic data. It logs visible text and ignores
+credentials. The local test endpoint is reserved for the CI fixture.
+
+## Offline branch editor
+
+Both modes use the [Chat UI source at d5bc26d](https://github.com/huggingface/chat-ui/tree/d5bc26d235f2f4c887d401201557d997830e82cf).
+Run `./native --demo` for the offline example.
 Two sample conversations each contain a follow-up question with several possible
 answers. You can switch answers, compose an alternative, change conversations
 and return to the selected answer and draft.
@@ -34,7 +70,7 @@ the two Carbon chevrons to local text components. The offline adapter
 of the upstream UUID dependency. Those keys are unsuitable for sharing
 or persisting conversations.
 
-## Try the native editor
+## Try the offline editor
 
 1. In **Lisbon trip**, choose **Next** to see the tile museum suggestion.
 2. Enter `Walk to the market.` and switch to **Team lunch**. The second

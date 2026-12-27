@@ -1,0 +1,378 @@
+import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
+
+const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
+const { Buffer } = process.getBuiltinModule('node:buffer')
+const limit = 8 * 1024 * 1024
+const objectId = /^[a-fA-F0-9]{24}$/
+const shareId = /^[A-Za-z0-9_-]{7}$/
+const uuid = /^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$/
+
+function requireShape(condition, reason = 'Invalid Chat UI response') {
+  if (!condition) throw new Error(reason)
+}
+
+function parse(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // JSON syntax errors can contain fragments of the conversation or tokens.
+    throw new Error('Invalid Chat UI JSON')
+  }
+}
+
+// Chat UI serializes BSON ObjectIds as their 24-digit strings. Keep that
+// representation, including the second ID alias in conversation summaries.
+// Read only own paths already present in the payload, never writable paths
+// supplied by metadata. No arbitrary class construction or reference revival.
+function unpack(envelope) {
+  requireShape(envelope && envelope.json && typeof envelope.json === 'object')
+  const tags = envelope.meta?.values
+  if (!tags) return envelope.json
+  requireShape(typeof tags === 'object' && !Array.isArray(tags))
+  function visit(value, path, depth) {
+    requireShape(depth <= 64)
+    const marker = Object.hasOwn(tags, path) ? tags[path] : undefined
+    requireShape(marker === undefined || Array.isArray(marker))
+    const tag = marker?.[0]
+    if (tag === 'undefined') return undefined
+    if (tag === 'Date') {
+      requireShape(typeof value === 'string')
+      const date = new Date(value)
+      requireShape(Number.isFinite(date.getTime()))
+      return date
+    }
+    if (Array.isArray(tag) && tag[0] === 'custom' && tag[1] === 'ObjectId') {
+      requireShape(typeof value === 'string' && objectId.test(value))
+    }
+    if (value && typeof value === 'object') {
+      for (const key of Object.keys(value)) {
+        const child = key.replaceAll('\\', '\\\\').replaceAll('.', '\\.')
+        value[key] = visit(value[key], path ? path + '.' + child : child, depth + 1)
+      }
+    }
+    return value
+  }
+  return visit(envelope.json, '', 0)
+}
+
+// Check the entire response before the GUI offers any branch, including
+// alternatives outside the initial path. Each child must have exactly one
+// inbound edge and extend that parent's ancestor list by exactly one ID.
+// Those two invariants also rule out cycles without a recursive traversal.
+function indexMessages({ messages, rootMessageId }) {
+  requireShape(Array.isArray(messages))
+  const byId = new Map()
+  for (const message of messages) {
+    requireShape(message && typeof message.id === 'string' && message.id && !byId.has(message.id))
+    requireShape(['user', 'assistant', 'system'].includes(message.from) && typeof message.content === 'string')
+    requireShape((message.children === undefined || Array.isArray(message.children)) &&
+      (message.ancestors === undefined || Array.isArray(message.ancestors)))
+    byId.set(message.id, message)
+  }
+  const error = 'Invalid Chat UI branch'
+  if (rootMessageId === undefined) {
+    for (const message of messages) requireShape(!message.children?.length && !message.ancestors?.length, error)
+    return byId
+  }
+  const root = byId.get(rootMessageId)
+  requireShape(root && !root.ancestors?.length, error)
+  const linked = new Set([rootMessageId])
+  for (const parent of messages) {
+    const prefix = parent.ancestors || []
+    for (const id of parent.children || []) {
+      const child = byId.get(id)
+      requireShape(child && !linked.has(id), error)
+      const path = child.ancestors
+      requireShape(path && path.length === prefix.length + 1 && path[prefix.length] === parent.id, error)
+      for (let i = 0; i < prefix.length; i++) requireShape(path[i] === prefix[i], error)
+      linked.add(id)
+    }
+  }
+  requireShape(linked.size === messages.length, error)
+  return byId
+}
+
+function conversation(chat, expectedId) {
+  requireShape(chat.id === expectedId && typeof chat.title === 'string' && typeof chat.model === 'string')
+  indexMessages(chat)
+  return chat
+}
+
+// The page starts at the chosen message (last by default) and follows
+// the most recent child. buildSubtree also handles legacy linear histories.
+export function messagePath(chat, selectedId) {
+  const byId = indexMessages(chat)
+  if (!chat.messages.length) return []
+  const selected = byId.get(selectedId) || chat.messages[chat.messages.length - 1]
+  const path = buildSubtree(chat, selected.id)
+  let node = selected
+  while (node.children?.length) {
+    node = byId.get(node.children[node.children.length - 1])
+    path.push(node)
+  }
+  return path
+}
+
+// A client is confined to one deployment. Chat UI refreshes its session
+// cookie at Path=/ on POST. Never share this in-memory jar across clients.
+function session(url, initial) {
+  const cookies = new Map()
+  function put(pair, expiry) {
+    const i = pair.indexOf('=')
+    requireShape(i > 0 && /^[\w.-]+$/.test(pair.slice(0, i)) &&
+      /^[\x21-\x2b\x2d-\x3a\x3c-\x7e]*$/.test(pair.slice(i + 1)), 'Invalid Chat UI cookie')
+    cookies.set(pair.slice(0, i), { pair, expiry })
+    requireShape(cookies.size <= 32, 'Too many Chat UI cookies')
+  }
+  if (initial) {
+    requireShape(typeof initial === 'string' && initial.length <= 8192 && !/[\r\n]/.test(initial), 'Invalid Chat UI cookie')
+    for (const pair of initial.split(';')) put(pair.trim(), Infinity)
+  }
+  return {
+    read() {
+      const pairs = []
+      for (const item of cookies.values()) if (item.expiry > Date.now()) pairs.push(item.pair)
+      const value = pairs.join('; ')
+      requireShape(value.length <= 8192, 'Chat UI cookies too large')
+      return value
+    },
+    update(headers, requestPath) {
+      // Nona coalesces Set-Cookie. An Expires date also contains a comma.
+      const raw = headers.get('set-cookie')
+      if (!raw) return
+      const lines = headers.getSetCookie ? headers.getSetCookie() : raw.split(/,\s*(?=[\w.-]+=)/)
+      for (const line of lines) {
+        const fields = line.split(';')
+        const pair = fields.shift().trim()
+        let allowed = true
+        let scope = requestPath.slice(0, requestPath.lastIndexOf('/')) || '/'
+        let expiry = Infinity
+        let maxAge
+        for (const field of fields) {
+          const [name, value] = field.trim().split('=')
+          const key = name.toLowerCase()
+          if (key === 'secure' && url.protocol !== 'https:') allowed = false
+          if (key === 'domain' && value !== url.hostname) allowed = false
+          if (key === 'path' && value?.startsWith('/')) scope = value
+          if (key === 'expires') expiry = Date.parse(value)
+          if (key === 'max-age') maxAge = Number(value)
+        }
+        if (maxAge !== undefined) expiry = Date.now() + maxAge * 1000
+        // Retain only cookies applicable to the whole configured deployment.
+        const base = url.pathname.replace(/\/+$/, '') + '/'
+        if (allowed && base.startsWith(scope.endsWith('/') ? scope : scope + '/')) put(pair, expiry)
+      }
+    }
+  }
+}
+
+function httpError(status) {
+  const error = new Error('Chat UI HTTP ' + status)
+  error.status = status
+  return error
+}
+
+async function readBody(response, onChunk) {
+  requireShape(response.body, 'Empty Chat UI response')
+  const reader = response.body.getReader()
+  const decoder = new StringDecoder('utf8')
+  let total = 0
+  try {
+    const max = onChunk ? 4 * limit : limit
+    const size = Number(response.headers.get('content-length'))
+    requireShape(!(size > max), 'Chat UI response too large')
+    const chunks = []
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      total += part.value.byteLength
+      requireShape(total <= max, 'Chat UI response too large')
+      const chunk = decoder.write(part.value)
+      if (onChunk) onChunk(chunk)
+      else chunks.push(chunk)
+    }
+    const end = decoder.end()
+    if (onChunk) onChunk(end)
+    else return parse(chunks.join('') + end)
+  } catch (error) {
+    try { await reader.cancel() } catch { /* Already aborted. */ }
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function updates(onEvent, signal) {
+  let pending = []
+  let length = 0
+  let text = ''
+  let final = false
+  let finished = false
+  let interrupted = false
+  function accept(line) {
+    if (signal?.aborted) throw signal.reason
+    if (!line.trim()) return
+    const event = parse(line)
+    requireShape(event && typeof event.type === 'string')
+    if (event.type === 'stream') {
+      requireShape(typeof event.token === 'string')
+      // The upstream handler pads each token to at least 16 characters.
+      event.token = event.token.replaceAll('\0', '')
+      text += event.token
+    } else if (event.type === 'finalAnswer') {
+      requireShape(typeof event.text === 'string')
+      final = true
+      interrupted = event.interrupted === true
+      if (!interrupted || !text || (event.text && text.startsWith(event.text))) text = event.text
+    } else if (event.type === 'status') {
+      if (event.status === 'error') {
+        if (Number.isInteger(event.statusCode) && event.statusCode >= 400 && event.statusCode <= 599) {
+          throw httpError(event.statusCode)
+        }
+        throw new Error('Chat UI generation failed')
+      }
+      if (event.status === 'finished') finished = true
+    }
+    if (onEvent) onEvent(event)
+  }
+  return {
+    push(chunk) {
+      // Bound one record even when its final bytes and newline arrive
+      // together, and avoid repeatedly scanning a long partial JSON line.
+      let start = 0
+      while (start < chunk.length) {
+        const stop = chunk.indexOf('\n', start)
+        const piece = chunk.slice(start, stop < 0 ? chunk.length : stop)
+        length += piece.length
+        requireShape(length <= limit, 'Chat UI event too large')
+        pending.push(piece)
+        if (stop < 0) break
+        accept(pending.join(''))
+        pending = []
+        length = 0
+        start = stop + 1
+      }
+    },
+    result() {
+      accept(pending.join(''))
+      requireShape(final || finished, 'Incomplete Chat UI stream')
+      return { text, interrupted }
+    }
+  }
+}
+
+export function createClient(base, options = {}) {
+  let url
+  try { url = new URL(base) } catch { throw new Error('Invalid Chat UI URL') }
+  const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  requireShape((url.protocol === 'https:' || (local && url.protocol === 'http:')) &&
+    !url.username && !url.password && !url.search && !url.hash, 'Invalid Chat UI URL')
+  const root = url.origin + url.pathname.replace(/\/+$/, '')
+  const token = options.token
+  requireShape(!token || (typeof token === 'string' && !options.cookie && token.length <= 8192 &&
+    /^[!-~]+$/.test(token)), 'Invalid Chat UI credentials')
+  const jar = session(url, options.cookie)
+
+  async function request(path, signal, body, type, onChunk) {
+    const headers = { accept: onChunk ? 'application/jsonl, application/json' : 'application/json' }
+    const cookie = jar.read()
+    if (cookie) headers.cookie = cookie
+    if (token) {
+      // At this revision authenticateRequest accepts a bearer only under /api/.
+      requireShape(path.startsWith('/api/'), 'A Chat UI session is required for writes')
+      headers.authorization = 'Bearer ' + token
+    }
+    if (body !== undefined) {
+      requireShape(Buffer.byteLength(body) <= limit, 'Chat UI request too large')
+      headers.origin = url.origin
+      headers['content-type'] = type
+    }
+    const response = await fetch(root + path, {
+      method: body === undefined ? 'GET' : 'POST', headers, body, signal, redirect: 'manual'
+    })
+    try {
+      if (!response.ok) throw httpError(response.status)
+      if (!token) jar.update(response.headers, url.pathname.replace(/\/+$/, '') + path)
+    } catch (error) {
+      if (response.body) {
+        try { await response.body.cancel() } catch { /* Keep the HTTP status. */ }
+      }
+      throw error
+    }
+    return readBody(response, onChunk)
+  }
+
+  return {
+    async list(page = 0, signal) {
+      requireShape(Number.isSafeInteger(page) && page >= 0, 'Invalid Chat UI page')
+      const data = unpack(await request('/api/v2/conversations?p=' + page, signal))
+      requireShape(Array.isArray(data.conversations) && typeof data.hasMore === 'boolean')
+      const seen = new Set()
+      for (const item of data.conversations) {
+        requireShape(item && typeof item.title === 'string')
+        const id = item._id ?? item.id
+        requireShape(typeof id === 'string' && objectId.test(id) && !seen.has(id) &&
+          (item.id == null || item.id === id))
+        item.id = id
+        seen.add(id)
+      }
+      return data
+    },
+    async get(id, signal) {
+      requireShape(typeof id === 'string' && (objectId.test(id) || shareId.test(id)), 'Invalid Chat UI ID')
+      return conversation(unpack(await request('/api/v2/conversations/' + id, signal)), id)
+    },
+    async models(signal) {
+      const models = unpack(await request('/api/v2/models', signal))
+      requireShape(Array.isArray(models) && models.every(model => model && typeof model.id === 'string'))
+      return models
+    },
+    async create(model, signal) {
+      requireShape(typeof model === 'string' && model.trim(), 'Missing Chat UI model')
+      const raw = await request('/conversation', signal, JSON.stringify({ model }), 'application/json')
+      // POST /conversation returns the inserted ObjectId as a string and
+      // a second, nested SuperJSON string carrying the newly created chat.
+      requireShape(raw && typeof raw.conversationId === 'string' && objectId.test(raw.conversationId) &&
+        typeof raw.conversation === 'string')
+      return conversation(unpack(parse(raw.conversation)), raw.conversationId)
+    },
+    // Aborting a local read only detaches this client. The server's separate
+    // stop request cancels queued inputs and marks the conversation for abort.
+    // Its acknowledgement can precede the final saved text. The generation ID
+    // associates the displayed UTF-16 length with this run, not the abort itself.
+    async stop(id, point, signal) {
+      requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
+      const { generationId, seenContentLength } = point
+      requireShape(typeof generationId === 'string' && uuid.test(generationId) && Number.isSafeInteger(seenContentLength) &&
+        seenContentLength >= 0, 'Invalid Chat UI stop point')
+      const data = await request('/conversation/' + id + '/stop-generating', signal,
+        JSON.stringify({ generationId, seenContentLength }), 'application/json')
+      requireShape(data && Array.isArray(data.cancelledQueuedInputs))
+      return data
+    },
+    async send(id, payload, onEvent, signal) {
+      requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
+      const retry = payload.is_retry === true
+      if (payload.id !== undefined || retry) {
+        requireShape(typeof payload.id === 'string' && uuid.test(payload.id), 'Invalid Chat UI parent ID')
+      }
+      if (payload.generationId !== undefined) {
+        requireShape(typeof payload.generationId === 'string' && uuid.test(payload.generationId), 'Invalid Chat UI generation ID')
+      }
+      requireShape((retry && payload.id && payload.inputs === undefined) ||
+        (typeof payload.inputs === 'string' && payload.inputs.trim()), 'Missing Chat UI prompt')
+      const data = JSON.stringify({
+        inputs: payload.inputs, id: payload.id, is_retry: retry, is_continue: false,
+        generationId: payload.generationId || crypto.randomUUID()
+      })
+      // JSON.stringify escapes line breaks, so a value cannot inject a second
+      // multipart delimiter. Nona fetch accepts string or byte bodies only.
+      const boundary = '----NonaChatUI' + crypto.randomUUID().replaceAll('-', '')
+      const body = '--' + boundary + '\r\nContent-Disposition: form-data; name="data"\r\n\r\n' +
+        data + '\r\n--' + boundary + '--\r\n'
+      const stream = updates(onEvent, signal)
+      await request('/conversation/' + id, signal, body, 'multipart/form-data; boundary=' + boundary, stream.push)
+      return stream.result()
+    }
+  }
+}

@@ -1,6 +1,6 @@
 const roles = {
   div: 'column', column: 'column', row: 'row', section: 'row',
-  table: 'column', tbody: 'column', tr: 'row', td: 'text',
+  table: 'column', tbody: 'column', tr: 'row', td: 'text', textarea: 'textview',
   button: 'button', input: 'entry', p: 'text', text: 'text', span: 'text', '#text': 'text'
 }
 
@@ -11,24 +11,36 @@ function label(node) {
 
 function properties(node, kind) {
   const p = node.props
-  if (kind === 'entry') {
-    return { text: p.value ?? '', accessibleName: p['aria-label'] ?? '', width: 'fill', height: 40 }
+  if (kind === 'entry' || kind === 'textview') {
+    const field = { text: p.value ?? '', accessibleName: p['aria-label'] ?? '',
+      width: 'fill', height: 40, enabled: !(node.disabled || p.disabled) }
+    if (kind === 'entry') return field
+    return { ...field, editable: !p.readonly, wrap: true, height: p.readonly ? 'fill' : 72 }
   }
   if (kind === 'button') {
-    return { text: label(node), enabled: !(node.disabled || p.disabled), width: p.width ?? 170, height: 40 }
+    return { text: label(node), enabled: !(node.disabled || p.disabled),
+      width: p.class === 'compact' ? 124 : 156, height: 38 }
   }
   if (kind === 'text') {
     const heading = p.class === 'heading'
+    const hint = p.class === 'hint'
     return {
-      text: label(node), width: p.width ?? 'fill', height: heading ? 38 : 30,
-      fontSize: heading ? 21 : 16, lineHeight: heading ? 30 : 24,
-      color: heading ? '#124549' : '#203447'
+      text: label(node), width: p.width ?? 'fill', height: heading ? 36 : hint ? 22 : 26,
+      fontSize: heading ? 21 : hint ? 14 : 16, lineHeight: heading ? 30 : hint ? 20 : 24,
+      color: heading ? '#124549' : hint ? '#486878' : '#203447'
     }
   }
   if (node.type === 'table') {
     return { background: '#edf5f6', padding: 10, radius: 8, align: 'stretch' }
   }
-  return { gap: kind === 'row' ? 10 : 6, align: 'stretch', width: 'fill' }
+  const box = { gap: kind === 'row' ? 10 : 6, align: 'stretch', width: 'fill' }
+  if (p.class === 'workspace') box.height = 'fill'
+  if (p.class === 'toolbar') {
+    box.background = '#edf5f6'
+    box.radius = 8
+    box.padding = 8
+  }
+  return box
 }
 
 // A framework node keeps its Element across commits, including focused entries.
@@ -70,7 +82,7 @@ export function scene(gui, options) {
           dispatch(() => node.props.onClick())
         }
       })
-      if (kind === 'entry') node.off = node.widget.on('input', event => {
+      if (kind === 'entry' || (kind === 'textview' && props.editable)) node.off = node.widget.on('input', event => {
         if (closed) return
         node.previous.text = event.text
         const change = node.props.onChange
@@ -94,12 +106,15 @@ export function scene(gui, options) {
   }
 
   function report() {
-    console.log('VIEW ' + live.filter(n => n.previous.text).map(n => n.previous.text).join('|'))
+    const line = text => text.replace(/[\r\n]/g, ' ')
+    console.log('VIEW ' + live.filter(n => n.previous.text).map(n => line(n.previous.text)).join('|'))
     for (const n of live) {
-      if (n.kind !== 'button' && n.kind !== 'entry') continue
+      const field = n.kind === 'entry' || (n.kind === 'textview' && n.previous.editable)
+      if (n.kind !== 'button' && !field) continue
       const b = n.widget.bounds
       console.log('CONTROL ' + Math.round(b.x + b.width / 2) + ' ' +
-        Math.round(b.y + b.height / 2) + ' ' + n.kind + ' ' + n.previous.text)
+        Math.round(b.y + b.height / 2) + ' ' +
+        (field ? 'entry ' + line(n.previous.accessibleName) : 'button ' + line(n.previous.text)))
     }
   }
 

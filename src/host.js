@@ -1,6 +1,26 @@
+import { template_effect as templateEffect } from 'svelte/internal/client'
 export {
-  push, pop, get, set, state, proxy, derived, prop, template_effect
+  push, pop, get, set, state, proxy, derived, prop, user_effect, update, update_pre
 } from 'svelte/internal/client'
+
+// A compiled component registers its effects synchronously during construction.
+// Capture the owning window once. A later signal write may come from a timer or
+// stream outside native dispatch, including while another window is mounted.
+let current
+export function withScene(invalidate, createComponent) {
+  const parent = current
+  current = invalidate
+  try { return createComponent() }
+  finally { current = parent }
+}
+export function template_effect(render, ...dependencies) {
+  const invalidate = current
+  if (!invalidate) throw new Error('Mount the component with svelte-nona-compat')
+  return templateEffect((...values) => {
+    render(...values)
+    invalidate()
+  }, ...dependencies)
+}
 
 // The Svelte compiler emits DOM traversal operations. Apply them to a small
 // native tree instead. Only the checked single-root template subset is exposed.
@@ -41,5 +61,7 @@ export function delegated(event, node, fn) {
 
 // Native controls are bound individually. There is no hydration or document.
 export function reset() {}
+export function next() {}
 export function delegate() {}
 export function remove_input_defaults() {}
+export function remove_textarea_child() {}

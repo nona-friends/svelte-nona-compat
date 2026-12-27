@@ -25,6 +25,7 @@ jobs:
           npm ci
           npm run prepare:client
           npm test
+          npm run test:consumer
           test -s out/client.js
       - uses: actions/checkout@v4
         with:
@@ -54,6 +55,8 @@ jobs:
         if: success()
         with:
           name: client-linux-x64
-          path: out/client-linux-x64.tar.gz
+          path: |
+            out/client-linux-x64.tar.gz
+            out/client-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7

@@ -1,6 +1,8 @@
 import { mount } from './src/index.js'
 import App from './client/App'
+import Deferred from './tests/Deferred.svelte'
 import { check } from './client/check.js'
+import { caption, chunk, chunkSize } from './client/display.js'
 
 let win
 let disposals = 0
@@ -65,6 +67,11 @@ function button(label) {
   return buttons[0]
 }
 
+const long = 'a'.repeat(chunkSize - 1) + '🐝' + 'b'.repeat(chunkSize - 2) + '🌳'
+assert(chunk(long, 0) + chunk(long, 1) + chunk(long, 2) === long, 'Split Unicode message')
+assert(chunk(long, 1).startsWith('🐝') && chunk(long, 2) === '🌳', 'Lost emoji at page boundary')
+assert(caption('\0\udfff\ud800\n') === '��� ', 'Malformed text reached the GUI')
+assert(caption(long).length <= 256, 'Oversized label')
 const app = mount({ Window, Element }, App)
 assert(win.opened, 'Window never opened')
 const editor = visible().find(w => w.kind === 'entry')
@@ -89,4 +96,22 @@ assert(visible().includes(editor), 'Lost editor')
 win.close({ type: 'close' })
 app.unmount()
 assert(disposals === 1 && active === 0, 'Teardown leaked widgets')
-console.log('PASS client interactions and teardown')
+let cleaned = 0
+const deferred = mount({ Window, Element }, Deferred, {
+  props: { title: 'Before', onDispose: () => { cleaned++ } }
+})
+assert(view().includes('Before'), 'Initial props not applied')
+const output = visible().find(w => w.kind === 'textview')
+assert(output && !output.props.editable && !output.listener, 'Read-only transcript is editable')
+assert(!button('Unavailable').props.enabled, 'Static disabled attribute lost')
+button('Load').listener()
+assert(view().includes('Loading'), 'No synchronous loading state')
+setTimeout(() => {
+  assert(view().includes('Received'), 'Async update needs another input')
+  button('Load').listener()
+  deferred.unmount()
+  setTimeout(() => {
+    assert(disposals === 2 && active === 0 && cleaned === 1, 'Late update revived closed scene')
+    console.log('PASS client interactions and teardown')
+  }, 0)
+}, 0)

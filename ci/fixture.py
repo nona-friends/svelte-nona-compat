@@ -1,0 +1,142 @@
+"""Exercise the pinned Chat UI wire contracts over real HTTP with synthetic data."""
+import json
+import re
+import sys
+import threading
+import time
+import uuid
+from email.parser import BytesParser
+from email.policy import default
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+ids = ["a" * 24, "b" * 24, "c" * 24]
+models = ["local/base", "local/second"]
+stopped = threading.Event()
+stream_id = None
+nonce = uuid.uuid4().hex[:8]
+prefix = "/fixture"
+chats = {}
+
+
+def chat(key, name, model):
+    root = str(uuid.uuid4())
+    item = dict(id=key, title=name, model=model, rootMessageId=root, messages=[
+        dict(id=root, content="", **{"from":"system"}, children=[], ancestors=[])
+    ])
+    chats[key] = item
+    return item
+
+
+def add(item, parent, role, text):
+    key = str(uuid.uuid4())
+    base = next(m for m in item["messages"] if m["id"] == parent)
+    base["children"].append(key)
+    item["messages"].append(dict(id=key, content=text, **{"from":role},
+                                  children=[], ancestors=base["ancestors"] + [parent]))
+    return key
+
+
+one = chat(ids[0], "Field notes", models[0])
+question = add(one, one['rootMessageId'], 'user', 'Choose a route')
+left = add(one, question, 'assistant', 'Forest path')
+turn = add(one, left, 'user', 'Destination?')
+add(one, turn, 'assistant', 'Observatory')
+right = add(one, question, 'assistant', 'Coastal path')
+two = chat(ids[1], 'Older notes', models[0])
+add(two, two['rootMessageId'], 'user', 'Yesterday at the lighthouse')
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print(self.command, self.path, fmt % args)
+
+    def reply(self, obj, status=200, init=False):
+        data = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(status)
+        if init:
+            self.send_header('Set-Cookie', 'guest=' + nonce + '; Path=/; HttpOnly')
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path
+        if path == prefix + '/api/v2/conversations?p=0':
+            rows = [dict(id=key, _id=key, title=item['title'], model=item['model'])
+                    for key, item in chats.items()]
+            return self.reply(dict(json=dict(conversations=rows, hasMore=False),
+                                   meta=dict(values={'conversations.0._id': [['custom','ObjectId']]}, v=1)), init=True)
+        if self.headers.get('Cookie') != 'guest=' + nonce:
+            return self.reply({}, 401)
+        if path == prefix + '/api/v2/models':
+            return self.reply(dict(json=[dict(id=m) for m in models]))
+        key = path.split('/')[-1]
+        if path == prefix + '/api/v2/conversations/' + key and key in chats:
+            return self.reply(dict(json=chats[key]))
+        return self.reply({}, 404)
+
+    def do_POST(self):
+        global stream_id
+        if self.headers.get('Cookie') != 'guest=' + nonce or self.headers.get('Origin') != origin:
+            return self.reply({}, 403)
+        length = int(self.headers['Content-Length'])
+        body = self.rfile.read(length)
+        if self.path == prefix + '/conversation':
+            assert json.loads(body) == {'model': models[1]}
+            item = chat(ids[2], 'Fresh thread', models[1])
+            return self.reply(dict(conversationId=item['id'], conversation=json.dumps(dict(json=item))))
+        path = prefix + '/conversation/' + ids[2]
+        if self.path == path + '/stop-generating':
+            point = json.loads(body)
+            assert stream_id and point == dict(generationId=stream_id, seenContentLength=len('Halfway'))
+            stopped.set()
+            print('PASS stop signal')
+            return self.reply(dict(cancelledQueuedInputs=[]))
+        assert self.path == path
+        kind = self.headers['Content-Type']
+        form = BytesParser(policy=default).parsebytes(('Content-Type: ' + kind + '\r\n\r\n').encode() + body)
+        fields = {p.get_param('name', header='content-disposition'): p.get_payload(decode=True)
+                  for p in form.iter_parts()}
+        data = json.loads(fields['data'])
+        current = chats[ids[2]]
+        assert data['id'] == current['messages'][-1]['id'] and data['is_retry'] is False
+        assert str(uuid.UUID(data['generationId'])) == data['generationId']
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/jsonl')
+        self.end_headers()
+        if data['inputs'] == 'Pause here':
+            stream_id = data['generationId']
+            self.wfile.write(b'{"type":"stream","token":"Halfway"}\n')
+            self.wfile.flush()
+            stopped.wait(8)
+            return
+        assert data['inputs'] == 'Hello server'
+        first = json.dumps(dict(type='stream', token='Café 🐝'), ensure_ascii=False).encode()
+        split = first.index('🐝'.encode()) + 2
+        self.wfile.write(first[:split])
+        self.wfile.flush()
+        time.sleep(.1)
+        self.wfile.write(first[split:] + b'\n')
+        self.wfile.flush()
+        deadline = time.monotonic() + 12
+        while not (tmp / 'stream-visible').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('GTK did not render the partial reply')
+            time.sleep(.05)
+        answer = 'Café 🐝 from ' + nonce
+        sent = add(current, data['id'], 'user', data['inputs'])
+        add(current, sent, 'assistant', answer)
+        self.wfile.write(json.dumps(dict(type='finalAnswer', text=answer, interrupted=False),
+                                    ensure_ascii=False).encode() + b'\n')
+        self.wfile.write(b'{"type":"status","status":"finished"}\n')
+        print('PASS multipart and persisted turn')
+
+
+httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+origin = 'http://127.0.0.1:' + str(httpd.server_port)
+(tmp / 'nonce').write_text(nonce)
+(tmp / 'url').write_text(origin + prefix)
+httpd.serve_forever()
