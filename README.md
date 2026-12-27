@@ -6,6 +6,14 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+Use [Share](client/README.md#share-a-conversation) to create a public link,
+open a link on the same deployment or import a shared chat. A link opens
+the selected branch. **All branches are public**, including saved files,
+tool output and the system prompt. [GTK checks](ci/sharing.sh) use two
+disposable sessions on an isolated local service.
+
+![Read-only branch preview with navigation and an explicit import button](docs/shared-preview.png)
+
 When you reopen a chat during generation, the client [follows the same
 reply](client/README.md#resume-a-reply) from the last saved event. The
 [GTK reconnect test](ci/replay.sh) interrupts the connection, restarts

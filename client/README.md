@@ -26,6 +26,36 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Share a conversation
+
+**Anyone with a public link can read and import the whole snapshot.** It
+includes other branches, the system prompt, attachments, tool activity
+and additional information saved on messages. The selected branch only
+controls which one opens first. Check the contents of every branch and
+file before sharing. No unsent draft is included.
+
+1. With a finished chat open, select the branch you want readers to see
+   first. Choose **Share**, then **Share chat**. **Keep private** cancels
+   before publication. **Create link** asks this deployment to publish
+   the snapshot. Select the resulting text and use Ctrl+A and Ctrl+C.
+2. In **Share**, paste a link from that same deployment or enter its
+   seven-character ID. Choose **Preview link**. Use **Prior turn** and
+   **Later turn** to select a branch point and **Previous** or **Next**
+   to switch branches. Opening the preview leaves your chat and draft
+   in place. Use **Back to chat** to return.
+3. **Import chat** requests a copy in your own history. A previous import
+   can open the existing conversation, including your later changes. If
+   the server refuses, the preview stays readable. Token sessions can
+   preview but cannot publish or import.
+
+The client checks the saved chat again before requesting publication.
+The server has no atomic check for concurrent changes. It can reuse an
+older link when the message IDs, authors and contents match, even if
+other details changed. Legacy chats with regenerated IDs can fail the
+comparison. An interrupted request can leave a public snapshot behind.
+The client never retries publication automatically. Closing the window
+does not revoke a link.
+
 ### Resume a reply
 
 Open a conversation while its assistant is still working. **Following

@@ -35,7 +35,7 @@ select_model() {
   # and inspect the actual read-only GTK text view before a single write.
   for _ in {1..18}; do
     kill -0 "$pid"
-    press_at 590 219
+    press_at 456 219
     sleep .2
     press_at 834 "$row"
     sleep .2
@@ -163,7 +163,7 @@ close_client
 # The restarted client must recover the attachment from the server alone.
 open_client "$base" "$dir/second.log"
 copy_final restarted
-press_at 858 219
+press_at 724 219
 sleep .3
 mkdir -m 700 "$dir/downloads"
 select_output "$PWD/$dir/downloads"
@@ -237,7 +237,7 @@ press_at 382 701
 python3 -B ci/check_settings.py created
 python3 -B ci/check_history.py before
 sleep .5
-press_at 724 219
+press_at 590 219
 sleep .75
 scrot -o "$dir/history-list.png"
 press_at 858 217
@@ -258,10 +258,190 @@ python3 -B ci/check_history.py empty
 close_client
 open_client "$base" "$dir/empty.log"
 sleep .8
-press_at 724 219
+press_at 590 219
 sleep .5
 scrot -o "$dir/history-empty.png"
 python3 -B ci/check_history.py empty
 close_client
 echo 'PASS server preferences and new conversation after native restart'
 echo 'PASS confirmed single and bulk removal in the disposable Chat UI guest session'
+
+# Exercise public snapshots only in this deployment's isolated loopback DB.
+# Use a new guest, no files, no model calls and no previously generated chat.
+[[ $base == http://127.0.0.1:5199 && $PUBLIC_ORIGIN == "$base" && $HOST == 127.0.0.1 && $PORT == 5199 ]]
+[[ $MONGODB_URL == mongodb://127.0.0.1:8790 && $MONGODB_DB_NAME == nona_chat_ci ]]
+[[ $OPENAI_BASE_URL == http://127.0.0.1:8788/v1 ]]
+export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+share_source='' share_link=''
+share_check() (
+  cd out/chat-ui
+  node --input-type=module - "$1" "$share_source" "$share_link" <<'NODE'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
+import { MongoClient, ObjectId } from 'mongodb'
+
+const [, , stage, sourceId, link] = process.argv
+const origin = 'http://127.0.0.1:5199'
+const model = 'HuggingFaceTB/SmolLM2-135M-Instruct'
+const client = new MongoClient(process.env.MONGODB_URL, { directConnection: true, serverSelectionTimeoutMS: 5000 })
+const db = client.db(process.env.MONGODB_DB_NAME)
+const chats = db.collection('conversations')
+const shares = db.collection('sharedConversations')
+async function api(path, body) {
+  const response = await fetch(origin + path, {
+    headers: { Cookie: process.env.NONA_CHAT_COOKIE, Origin: origin, 'Content-Type': 'application/json' },
+    redirect: 'error', signal: AbortSignal.timeout(5000),
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {})
+  })
+  assert.ok(response.ok, stage + ' HTTP ' + response.status)
+  const data = await response.json()
+  return body ? data : data.json
+}
+async function history() {
+  const page = await api('/api/v2/conversations?p=0')
+  assert.equal(page.hasMore, false)
+  return page.conversations.map(row => row._id)
+}
+async function check() {
+  if (stage === 'seed') {
+    assert.deepEqual(await history(), [])
+    // Chat UI creates the session-owned root. Populate only that exact
+    // empty document with two completed sibling replies, never a share.
+    const { conversationId } = await api('/conversation', { model, preprompt: 'Use a short place name.' })
+    assert.match(conversationId, /^[0-9a-f]{24}$/)
+    assert.deepEqual(await history(), [conversationId])
+    const key = { _id: new ObjectId(conversationId), model, messages: { $size: 1 },
+      sessionId: { $exists: true }, userId: { $exists: false } }
+    const chat = await chats.findOne(key)
+    const [root] = chat.messages
+    assert.equal(root.from, 'system')
+    assert.equal(root.id, chat.rootMessageId)
+    const when = new Date()
+    const question = { id: randomUUID(), from: 'user', content: 'Pick a viewpoint.',
+      children: [randomUUID(), randomUUID()], ancestors: [root.id], createdAt: when, updatedAt: when }
+    const replies = question.children.map((id, index) => ({
+      id, from: 'assistant', content: (index ? 'Clifftop ' : 'Orchard ') + conversationId,
+      ancestors: [root.id, question.id], children: [], createdAt: when, updatedAt: when,
+      updates: [{ type: 'turnState', state: 'done', serverNow: when.getTime() }]
+    }))
+    const messages = [{ ...root, children: [question.id] }, question, ...replies]
+    const result = await chats.updateOne({ ...key, rootMessageId: root.id },
+      { $set: { messages, title: 'Two viewpoints', updatedAt: when } })
+    assert.equal(result.modifiedCount, 1)
+    console.log(conversationId)
+    return
+  }
+  const source = await chats.findOne({ _id: new ObjectId(sourceId) })
+  const snapshots = await shares.find({ rootMessageId: source.rootMessageId }).toArray()
+  if (stage === 'private') {
+    assert.equal(snapshots.length, 0)
+    return
+  }
+  assert.equal(snapshots.length, 1)
+  const [snapshot] = snapshots
+  assert.match(snapshot._id, /^[A-Za-z0-9_-]{7}$/)
+  assert.equal(link, origin + '/r/' + snapshot._id + '?leafId=' + source.messages[2].id)
+  assert.ok(!('sessionId' in snapshot) && !('userId' in snapshot))
+  const fields = ['title', 'model', 'preprompt', 'rootMessageId', 'messages']
+  for (const field of fields) assert.deepEqual(snapshot[field], source[field])
+  const publicChat = await api('/api/v2/conversations/' + snapshot._id)
+  assert.equal(publicChat.shared, true)
+  assert.equal(publicChat.id, snapshot._id)
+  assert.deepEqual(publicChat.messages.map(m => m.content), source.messages.map(m => m.content))
+  const imported = { 'meta.fromShareId': snapshot._id }
+  if (stage === 'preview') {
+    assert.deepEqual(await history(), [])
+    assert.equal(await chats.countDocuments(imported), 0)
+    return
+  }
+  assert.equal(stage, 'import')
+  let ids = await history()
+  for (let i = 0; !ids.length && i < 40; i++) { await pause(150); ids = await history() }
+  assert.equal(ids.length, 1)
+  assert.notEqual(ids[0], sourceId)
+  assert.match(ids[0], /^[0-9a-f]{24}$/)
+  const copy = await chats.findOne({ _id: new ObjectId(ids[0]), ...imported })
+  assert.ok(copy?.sessionId && source.sessionId && copy.sessionId !== source.sessionId)
+  assert.equal(await chats.countDocuments(imported), 1)
+  for (const field of fields) assert.deepEqual(copy[field], source[field])
+  const owned = await api('/api/v2/conversations/' + ids[0])
+  assert.equal(owned.shared, false)
+  assert.deepEqual(owned.messages, publicChat.messages)
+}
+try { await check() } finally { await client.close() }
+NODE
+)
+
+expect_viewpoint() {
+  wait_for_text "$1 $share_source"
+  [[ $(<"$log/copied.txt") == $'You\nPick a viewpoint.\n\nAssistant\n'"$1 $share_source" ]]
+}
+paste_share_field() {
+  # Retry only local actions while Connect or the post-import GET is
+  # pending. Confirm the exact editor text via a fresh selection.
+  local x=$1 y=$2 value=$3
+  for _ in {1..12}; do
+    kill -0 "$pid"
+    if [[ $y == 284 ]]; then press_at 858 219; sleep .2; fi
+    press_at "$x" "$y"
+    printf '%s' "$value" | xclip -selection clipboard -in
+    xdotool key --clearmodifiers ctrl+a ctrl+v
+    sleep .15
+    printf '%s' '__empty_selection__' | xclip -selection clipboard -in
+    xdotool key --clearmodifiers ctrl+a ctrl+c
+    sleep .1
+    if [[ $(timeout 2 xclip -selection clipboard -out) == "$value" ]]; then return 0; fi
+  done
+  echo "GTK editor at $x $y did not accept its value" >&2
+  return 1
+}
+export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
+share_source=$(share_check seed)
+[[ $share_source =~ ^[0-9a-f]{24}$ ]]
+open_client "$base" "$dir/share-owner.log"
+expect_viewpoint Clifftop
+press_at 98 579
+expect_viewpoint Orchard
+press_at 858 219
+sleep .2
+press_at 98 169
+sleep .2
+scrot -o "$dir/share-confirm.png"
+share_check private
+press_at 264 389
+wait_for_text "$base/r/"
+share_link=$(<"$log/copied.txt")
+[[ $share_link =~ ^http://127\.0\.0\.1:5199/r/[A-Za-z0-9_-]{7}\?leafId=[0-9a-f-]{36}$ ]]
+scrot -o "$dir/share-link.png"
+press_at 834 47
+expect_viewpoint Orchard
+close_client
+
+# Paste only the link from the owner's read-only GTK text view. The new
+# desktop process and independent API readers have a different cookie.
+export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
+open_client "$base" "$dir/share-reader.log"
+sleep .5
+paste_share_field 387 284 "$share_link"
+press_at 842 283
+expect_viewpoint Orchard
+scrot -o "$dir/share-preview.png"
+press_at 842 657
+expect_viewpoint Clifftop
+press_at 98 657
+expect_viewpoint Orchard
+share_check preview
+press_at 98 701
+share_check import
+# Only an owned chat has an editable composer. Confirm the initial leaf
+# in that workspace before clicking either of its branch controls.
+paste_share_field 470 640 'Unsent reader draft'
+expect_viewpoint Orchard
+press_at 842 579
+expect_viewpoint Clifftop
+press_at 98 579
+expect_viewpoint Orchard
+scrot -o "$dir/share-imported.png"
+close_client
+echo 'PASS native sharing, guest branch preview and independently owned MongoDB import'

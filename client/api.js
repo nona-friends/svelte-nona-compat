@@ -4,6 +4,7 @@ import { serverCatalog, toolSelection } from './tools.js'
 import { preprompt, settingsApi } from './settings.js'
 import { downloadsApi } from './downloads.js'
 import { modelApi } from './model-api.js'
+import { sharingApi } from './sharing.js'
 import { disconnected, replayStream } from './replay.js'
 import { mergeFinalAnswerContent } from './upstream/src/lib/utils/mergeFinalAnswer.ts'
 
@@ -319,6 +320,7 @@ export function createClient(base, options = {}) {
     // The v2 DELETE routes take no payload. Origin applies to these
     // mutations just as it does to the JSON and multipart writes.
     if (method !== 'GET') headers.origin = url.origin
+    if (init.emptyJSON) headers['content-type'] = 'application/json'
     if (body !== undefined) {
       requireShape(Buffer.byteLength(body) <= limit, 'Chat UI request too large')
       headers['content-type'] = type
@@ -390,6 +392,7 @@ export function createClient(base, options = {}) {
   const profile = settingsApi(request, unpack, !!token)
   return {
     ...profile,
+    ...sharingApi(request, unpack, !!token, objectId, shareId, get, root),
     ...modelApi(request, unpack, !!token, objectId, get, profile.settings),
     ...downloadsApi(request, objectId, shareId, !!token),
     get,

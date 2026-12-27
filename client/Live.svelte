@@ -82,6 +82,21 @@
   let generation = null
 
   let settingsOpen = $state(false)
+  let shareOpen = $state(false)
+  let sharePhase = $state('')
+  let shareInput = $state('')
+  let publicLink = $state('')
+  let shared = $state.raw(null)
+  let publicPath = $state.raw([])
+  let publicCursor = $state(0)
+  let publicPage = $state(0)
+  let shareWrite = $state('')
+  let publicTurn = $derived(publicPath[publicCursor] ?? { id: '' })
+  let publicSiblings = $derived(publicPath[publicCursor - 1]?.children ?? [publicTurn.id])
+  let publicText = $derived(transcript(publicPath, false, null))
+  let publicLast = $derived(Math.max(0, Math.ceil(publicText.length / chunkSize) - 1))
+  let canShare = $derived(!!conversation && !readOnly && !waiting && !navigating &&
+    !generating && path.some(m => m.from === 'user') && turnEnded(conversation))
   let filesOpen = $state(false)
   let historyOpen = $state(false)
   let historyRows = $state.raw(null)
@@ -118,6 +133,93 @@
   let download = $derived(downloads[selectedFile])
   let directory = $state('')
   let filename = $state('')
+
+  // A public preview has its own branch and cursor. Never install its
+  // messages into the private history or touch the current composer.
+  function sharePanel(open) {
+    if (busy) return
+    shareOpen = open
+    sharePhase = ''
+    shareInput = ''
+    publicLink = ''
+    shared = null
+    publicPath = []
+    publicPage = publicCursor = 0
+    status = open ? 'Share a conversation or open a link from this server.' : 'Closed sharing'
+  }
+  function askShare() {
+    if (!canShare) return
+    sharePhase = 'confirm'
+    status = 'Review the whole conversation before creating a public link.'
+  }
+  function createLink() {
+    if (sharePhase !== 'confirm' || !canShare) return
+    const leaf = path.at(-1)?.id
+    shareWrite = 'publish'
+    run('Creating a public snapshot…', async (signal, active) => {
+      const result = await session.share(conversation, leaf, signal)
+      if (!active()) return
+      publicLink = result.url
+      sharePhase = 'link'
+      status = 'Public link ready'
+    })
+  }
+  function publicBranch(id) {
+    if (!shared || busy || !publicSiblings.includes(id)) return
+    publicPath = messagePath(shared.chat, id)
+    publicCursor = Math.max(0, publicPath.findIndex(m => m.id === id))
+    publicPage = 0
+  }
+  function previewLink() {
+    if (busy || !shareInput.trim()) return
+    run('Opening shared conversation…', async (signal, active) => {
+      const result = await session.openShare(shareInput.trim(), signal)
+      if (!active()) return
+      const chain = messagePath(result.chat, result.leafId)
+      publicPath = chain
+      shared = result
+      publicPage = 0
+      publicCursor = Math.max(0, chain.length - 1)
+      for (let i = 1; i < chain.length; i++) {
+        if (chain[i - 1].children?.length > 1) publicCursor = i
+      }
+      sharePhase = 'preview'
+      status = 'Viewing shared conversation'
+    })
+  }
+  function importLink() {
+    if (busy || !shared || tokenSession || sharePhase !== 'preview') return
+    const leaf = publicPath.at(-1)?.id
+    const selected = publicTurn.id
+    shareWrite = 'import'
+    run('Importing the shared conversation…', async (signal, active) => {
+      const link = await session.share(shared.chat, leaf, signal)
+      if (!active()) return
+      const { chat } = await session.importShare(link.url, signal)
+      if (!active()) return
+      shareWrite = 'imported'
+      const check = await checkMissingModel(session, models, chat, signal)
+      if (!active()) return
+      // Reuse may put the imported conversation far down the index.
+      // Preserve a verified copy even if the listing is still stale.
+      let rows
+      try { rows = await session.history(signal) } catch { /* Keep the confirmed chat. */ }
+      if (!active()) return
+      remember()
+      install(chat, selected, leaf)
+      modelCheck = check
+      history = rows?.some(row => row.id === chat.id) ? rows : [chat, ...(rows ?? [])]
+      position = history.findIndex(row => row.id === chat.id)
+      page = 0
+      more = false
+      filter = title = ''
+      shareOpen = false
+      sharePhase = shareInput = publicLink = ''
+      shared = null
+      publicPath = []
+      status = rows ? 'Conversation imported' : 'Conversation imported. Reload history to browse other chats.'
+    })
+  }
 
   function selectFile(index) {
     selectedFile = index
@@ -417,7 +519,7 @@
     const active = () => subscription === task && session === client && conversation?.id === chat.id
     replayRunning = running(chat)
     function announce(text) {
-      if (!busy && !historyOpen && !filesOpen && !modelsOpen && !settingsOpen) status = text
+      if (!busy && !shareOpen && !historyOpen && !filesOpen && !modelsOpen && !settingsOpen) status = text
     }
     const project = replayMessage(turn)
     let pending, frame, timeout, failed = false
@@ -513,13 +615,18 @@
     clearTimeout(previous.timeout)
     previous.controller.abort()
     busy = false
-    status = changingModel ? 'Model change interrupted. Refresh this chat to check.' :
+    if (shareWrite === 'publish') sharePhase = 'unknown'
+    status = shareWrite === 'publish' ? 'Share creation unconfirmed. The snapshot may already be public.' :
+      shareWrite === 'imported' ? 'Import confirmed. Open History to find the conversation.' :
+      shareWrite === 'import' ? 'Import unconfirmed. Check History before retrying.' :
+      changingModel ? 'Model change interrupted. Refresh this chat to check.' :
       choosingDefault ? 'Default model unconfirmed. Reload models to check.' :
       deleting ? 'Deletion interrupted. Refresh history to check the server.' :
       settingsOpen ? 'Operation interrupted. Reload settings to check what was saved.' : reason
     changingModel = false
     choosingDefault = false
     deleting = false
+    shareWrite = ''
   }
   $effect(() => () => { detach(); stop('Closed') })
 
@@ -567,10 +674,12 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE'].includes(error.code) ? error.message
+      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE'].includes(error.code) ? error.message
         : error.status ? httpStatus(error.status)
         : 'Request failed. Check the server address, connection and Chat UI version.'
-      if (changingModel) status += ' Refresh this chat to check the model.'
+      if (shareWrite === 'publish' && error.uncertain) sharePhase = 'unknown'
+      if (shareWrite === 'imported') status = 'Import confirmed. Open History to find the conversation.'
+      else if (changingModel) status += ' Refresh this chat to check the model.'
       else if (choosingDefault) status += ' Reload models to check the default.'
       else if (deleting) status += ' Refresh history to check the server.'
       else if (stale && !historyOpen) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
@@ -580,6 +689,7 @@
         changingModel = false
         choosingDefault = false
         deleting = false
+        shareWrite = ''
         generation = null
         request = null
         busy = false
@@ -1101,7 +1211,7 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen || modelsOpen}>
+  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen || modelsOpen || shareOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -1133,6 +1243,7 @@
     <button class="compact" onclick={reloadModels} disabled={!connected || navigating}>Models</button>
     <button class="compact" onclick={openHistory} disabled={!connected || navigating}>History</button>
     <button class="compact" onclick={openFiles} disabled={!connected || navigating}>Files</button>
+    <button class="compact" onclick={() => sharePanel(true)} disabled={!connected || navigating}>Share</button>
   </section>
   <p class="hint">{(modelHint ? modelHint + '   ' : '') + (attachments.length ?
     'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
@@ -1224,6 +1335,71 @@
       <section>
         <button onclick={keepModel}>Keep model</button>
         <button disabled={!canReplace} onclick={replaceModel}>Confirm change</button>
+      </section>
+    </div>
+  </div>
+  <div class="workspace" hidden={!shareOpen}>
+    <section class="toolbar">
+      <p class="heading">Share conversations</p>
+      <button class="compact" onclick={() => stop('Cancelled')} disabled={!busy}>Cancel</button>
+      <button onclick={() => sharePanel(false)} disabled={busy}>Back to chat</button>
+    </section>
+    <p class="hint">{status}</p>
+    <div hidden={sharePhase !== ''}>
+      <p class="heading">{caption(conversation?.title) || 'No conversation selected'}</p>
+      <section>
+        <button onclick={askShare} disabled={!canShare}>Share chat</button>
+        <p class="hint">{tokenSession ? 'Read-only token session' : canShare ? 'You can review what will be shared first.' : 'Select a finished, editable conversation to share.'}</p>
+      </section>
+      <p class="heading">Open a shared conversation</p>
+      <p class="hint">Enter a link or a seven-character ID from the connected server.</p>
+      <section>
+        <input aria-label="Open link" value={shareInput} disabled={busy} oninput={e => shareInput = e.target.value} />
+        <button onclick={previewLink} disabled={busy || !shareInput.trim()}>Preview link</button>
+      </section>
+    </div>
+    <div hidden={sharePhase !== 'confirm'}>
+      <p class="heading">Create a public link to this entire conversation?</p>
+      <p>{caption(conversation?.title)}</p>
+      <p>{(conversation?.messages.length ?? 0) + ' messages across all branches · ' + caption(server)}</p>
+      <p>Anyone with the link can read every branch and import a copy.</p>
+      <p>The server includes attached files, tool activity and the system prompt.</p>
+      <p>Saved reasoning, dashboard views and quotations can also be included.</p>
+      <p>The selected branch opens first. Unsent drafts stay on this device.</p>
+      <p class="hint">This server can reuse earlier snapshots. Closing this panel does not revoke a link.</p>
+      <section>
+        <button onclick={() => sharePanel(true)} disabled={busy}>Keep private</button>
+        <button onclick={createLink} disabled={!canShare}>Create link</button>
+      </section>
+    </div>
+    <div hidden={sharePhase !== 'unknown'}>
+      <p class="heading">The server may have created a public link.</p>
+      <p>Check with the server before sharing this chat again.</p>
+      <p>Returning to the chat does not revoke a link.</p>
+    </div>
+    <div class="workspace" hidden={sharePhase !== 'link'}>
+      <p class="heading">{caption(conversation?.title)}</p>
+      <p>Anyone with this link can read the entire shared conversation.</p>
+      <p class="hint">Select the link with Ctrl+A and copy it with Ctrl+C.</p>
+      <textarea readonly aria-label="Share link" value={publicLink}></textarea>
+      <button onclick={() => sharePanel(true)}>Open another</button>
+    </div>
+    <div class="workspace" hidden={sharePhase !== 'preview'}>
+      <p class="heading">{caption(shared?.chat.title)}</p>
+      <p class="hint">Read-only snapshot · Import adds a copy to your history or opens an existing copy.</p>
+      <textarea readonly aria-label="Shared conversation" value={chunk(publicText, publicPage)}></textarea>
+      <section>
+        <button class="compact" onclick={() => publicPage--} disabled={!publicPage}>Earlier text</button>
+        <button class="compact" onclick={() => publicPage++} disabled={publicPage >= publicLast}>Later text</button>
+        <button class="compact" onclick={() => publicCursor--} disabled={busy || !publicCursor}>Prior turn</button>
+        <button class="compact" onclick={() => publicCursor++} disabled={busy || publicCursor + 1 >= publicPath.length}>Later turn</button>
+        <p>{publicPath.length ? 'Turn ' + (publicCursor + 1) + ' of ' + publicPath.length : 'No turns'}</p>
+      </section>
+      <Alternatives message={publicTurn} alternatives={publicSiblings} loading={busy} onshowAlternateMsg={e => publicBranch(e.id)} />
+      <section>
+        <button onclick={importLink} disabled={busy || tokenSession}>Import chat</button>
+        <button onclick={() => sharePanel(true)} disabled={busy}>Open another</button>
+        <p class="hint">{tokenSession ? 'Read-only token session' : caption(shared?.chat.model)}</p>
       </section>
     </div>
   </div>

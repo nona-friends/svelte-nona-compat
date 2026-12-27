@@ -123,11 +123,12 @@ export function scene(gui, options) {
     console.log('VIEW ' + live.filter(n => n.previous.text).map(n => line(n.previous.text)).join('|'))
     for (const n of live) {
       const field = n.kind === 'entry' || (n.kind === 'textview' && n.previous.editable)
-      if (n.kind !== 'button' && !field) continue
+      if (n.kind !== 'button' && !field && n.kind !== 'textview') continue
       const b = n.widget.bounds
       console.log('CONTROL ' + Math.round(b.x + b.width / 2) + ' ' +
         Math.round(b.y + b.height / 2) + ' ' +
-        (field ? 'entry ' + line(n.previous.accessibleName) : 'button ' + line(n.previous.text)))
+        (n.kind === 'button' ? 'button ' + line(n.previous.text) :
+          (field ? 'entry ' : 'textview ') + line(n.previous.accessibleName)))
     }
   }
 

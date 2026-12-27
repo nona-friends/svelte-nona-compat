@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == sharing ]]; then
+  source ci/sharing.sh
+  return
+fi
 if [[ ${SCENARIO:-all} == replay ]]; then
   source ci/replay.sh
   return
@@ -179,4 +183,5 @@ if [[ ${SCENARIO:-all} == all ]]; then source ci/downloads.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/history.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/models.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/replay.sh; fi
+if [[ ${SCENARIO:-all} == all ]]; then source ci/sharing.sh; fi
 source ci/settings.sh

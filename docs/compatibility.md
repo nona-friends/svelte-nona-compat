@@ -28,6 +28,18 @@ branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
 
+**Sharing, partial.** The [GTK check](../ci/sharing.sh) copies a branch
+link between two isolated accounts on a controlled server, verifies the
+[read-only view](shared-preview.png), switches branches, checks a refused
+import, preserves a private draft and restores both branches after restart.
+The fixture also simulates HTTP 500 after publication. [API tests](../client/sharing.test.mjs)
+cover deployment boundaries, stale snapshots, release of the write lock,
+previous imports and missing branches. [Hosted verification](../ci/live-gtk.sh)
+uses disposable Chat UI guests, an isolated MongoDB and a synthetic fork.
+Hosted results remain pending. Check uploads across deployments, unstable
+legacy IDs, login redirects and automatic import for signed-in recipients
+against the [original share dialog][u20] and [recipient page][u22].
+
 **Reply recovery, partial.** [GTK replay](../ci/replay.sh) verifies an
 [active reply](replay.png) after restart, a second connection reset, exact
 event cursors, a retained draft, a refused subscription and stopping an

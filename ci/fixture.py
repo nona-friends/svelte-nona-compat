@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 import zipfile
+from copy import deepcopy
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,8 +48,9 @@ download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
 history_account = 'history=' + nonce
 models_account = 'models=' + nonce
 replay_account = 'replay=' + nonce
+share_accounts = {role: 'share_' + role + '=' + nonce for role in ['owner', 'reader']}
 profiles = {cookie: defaults() for cookie in [guest, history_account, models_account, replay_account,
-                                             *download_accounts.values()]}
+                                             *download_accounts.values(), *share_accounts.values()]}
 settings_writes = 0
 
 
@@ -82,6 +84,34 @@ add(one, turn, 'assistant', 'Observatory')
 right = add(one, question, 'assistant', 'Coastal path')
 two = chat(ids[1], 'Older notes', models[0])
 add(two, two['rootMessageId'], 'user', 'Yesterday at the lighthouse')
+
+# Two isolated sessions. Sharing copies the entire tree. The selected leaf
+# travels in the public link only, never in either POST or the saved history.
+share_histories = {cookie: {} for cookie in share_accounts.values()}
+# The owner's older conversation is published once with a lost acknowledgement.
+uncertain_source = chat('0' * 24, 'Signal notes', models[0], share_histories[share_accounts['owner']])
+uncertain_source.update(shared=False, updatedAt='2026-01-15T12:00:00.000Z')
+signal_question = add(uncertain_source, uncertain_source['rootMessageId'], 'user', 'Where is the signal?')
+add(uncertain_source, signal_question, 'assistant', 'Beacon ' + nonce)
+uncertain_id = 'X' + nonce[:6]
+share_source = chat('3' * 24, 'Atlas notes', models[0], share_histories[share_accounts['owner']])
+share_source.update(shared=False, preprompt='Answer briefly.', updatedAt='2026-02-01T12:00:00.000Z')
+share_question = add(share_source, share_source['rootMessageId'], 'user', 'Choose a trail')
+share_left = add(share_source, share_question, 'assistant', 'Forest ' + nonce)
+share_right = add(share_source, share_question, 'assistant', 'Coast ' + nonce)
+share_memo = chat('4' * 24, 'Private journal', models[0], share_histories[share_accounts['reader']])
+share_memo.update(shared=False, updatedAt='2026-01-01T12:00:00.000Z')
+add(share_memo, share_memo['rootMessageId'], 'user', 'Reader memo ' + nonce)
+share_id = nonce[:7]
+imported_id = '5' * 24
+public_snapshots = {}
+(tmp / 'share-leaf').write_text(share_left)
+
+
+def share_call(action):
+    with (tmp / 'sharing-calls').open('a') as stream:
+        print(action, file=stream)
+
 
 # The two download sessions use their own copy. The ordinary branch, tool and
 # settings fixtures above keep their original messages and profile unchanged.
@@ -218,6 +248,81 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def sharing_get(self, cookie, issue):
+        listing = prefix + '/api/v2/conversations'
+        records = share_histories[cookie]
+        if self.path == listing + '?p=0':
+            rows = [dict(id=r['id'], _id=r['id'], title=r['title'], model=r['model'], updatedAt=r['updatedAt'])
+                    for r in reversed(list(records.values()))]
+            if issue and imported_id in records:
+                assert cookie == share_accounts['reader']
+                assert [row['id'] for row in rows] == [imported_id, share_memo['id']]
+                assert records[imported_id]['messages'] == public_snapshots[share_id]['messages']
+                print('PASS restored imported history')
+            return self.reply(dict(json=dict(conversations=rows, hasMore=False)), init=cookie if issue else None)
+        key = self.path.rsplit('/', 1)[-1]
+        if self.path != listing + '/' + key:
+            return self.reply({}, 404)
+        if key in public_snapshots:
+            if cookie == share_accounts['reader']:
+                print('PASS opened public snapshot')
+            return self.reply(dict(json=public_snapshots[key]))
+        if key not in records:
+            return self.reply({}, 404)
+        item = records[key]
+        if item is share_source:
+            # Only the owned GET generates this fresh server clock sample.
+            state = dict(messageId=share_right, status='done', serverNow=int(time.time() * 1000))
+            item = dict(item, turnState=state)
+        return self.reply(dict(json=item))
+
+    def sharing_post(self, cookie):
+        if self.headers.get('Origin') != origin or self.headers.get('Authorization'):
+            return self.reply({}, 403)
+        assert self.headers.get_content_type() == 'application/json'
+        length = int(self.headers.get('Content-Length', 0))
+        if self.path == prefix + '/conversation/' + uncertain_source['id'] + '/share':
+            assert cookie == share_accounts['owner']
+            assert not length and not self.headers.get('Transfer-Encoding')
+            share_call('publish uncertain')
+            if uncertain_id in public_snapshots:
+                return self.reply(dict(shareId=uncertain_id))
+            # The pinned route inserts the public document before copying
+            # files. A later server failure does not roll that insert back.
+            public_snapshots[uncertain_id] = dict(deepcopy(uncertain_source), id=uncertain_id, shared=True)
+            print('PASS public snapshot committed before HTTP 500')
+            return self.reply({}, 500)
+        if self.path == prefix + '/conversation/' + share_source['id'] + '/share':
+            assert cookie == share_accounts['owner']
+            assert not length and not self.headers.get('Transfer-Encoding')
+            share_call('publish')
+            if share_id not in public_snapshots:
+                public_snapshots[share_id] = dict(deepcopy(share_source), id=share_id, shared=True)
+                assert public_snapshots[share_id]['messages'][1]['children'] == [share_left, share_right]
+                print('PASS shared both branches')
+            return self.reply(dict(shareId=share_id))
+        assert self.path == prefix + '/api/v2/conversations/import-share'
+        assert cookie == share_accounts['reader']
+        assert json.loads(self.rfile.read(length)) == dict(shareId=share_id)
+        assert share_id in public_snapshots
+        records = share_histories[cookie]
+        denied = tmp / 'share-denied'
+        if not denied.exists():
+            assert list(records) == [share_memo['id']]
+            denied.touch()
+            share_call('import denied')
+            print('PASS import denied')
+            return self.reply({}, 403)
+        if imported_id in records:
+            share_call('reuse')
+        else:
+            share_call('import')
+            records[imported_id] = dict(deepcopy(public_snapshots[share_id]), id=imported_id, shared=False,
+                                        updatedAt='2026-02-03T12:00:00.000Z')
+            assert records[imported_id]['messages'][1]['children'] == [share_left, share_right]
+            print('PASS imported both branches')
+        return self.reply(dict(json=dict(conversationId=imported_id)))
+
     def replay(self, item, query):
         # Match conversation/[id]/stream at d5bc26d. The cursor is scoped to
         # the assistant message. An ordinary EOF is not a terminal end event.
@@ -301,6 +406,14 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         cookie = self.headers.get('Cookie')
         listing = prefix + '/api/v2/conversations'
+        if not cookie and path == listing + '?p=0':
+            for role, account in share_accounts.items():
+                marker = tmp / ('start-share-' + role)
+                if marker.exists():
+                    marker.unlink()
+                    return self.sharing_get(account, True)
+        if cookie in share_histories and path.startswith(listing):
+            return self.sharing_get(cookie, False)
         start_replay = tmp / 'start-replay'
         issue_replay = not cookie and path == listing + '?p=0' and start_replay.exists()
         if issue_replay:
@@ -524,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global stream_id, settling, settings_writes
         cookie = self.headers.get('Cookie')
+        if cookie in share_histories:
+            return self.sharing_post(cookie)
         if cookie == replay_account or self.path.startswith(tuple(replay_paths)):
             target = prefix + '/conversation/' + stop_chat['id']
             replay_call('POST ' + ('generation' if self.path == target else self.path.rsplit('/', 1)[-1]))
