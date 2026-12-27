@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == search ]]; then
+  source ci/search.sh
+  return
+fi
 if [[ ${SCENARIO:-all} == sharing ]]; then
   source ci/sharing.sh
   return
@@ -181,6 +185,7 @@ close_client
 unset NONA_CHAT_COOKIE
 if [[ ${SCENARIO:-all} == all ]]; then source ci/downloads.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/history.sh; fi
+if [[ ${SCENARIO:-all} == all ]]; then source ci/search.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/models.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/replay.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/sharing.sh; fi

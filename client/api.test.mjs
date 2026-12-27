@@ -130,6 +130,15 @@ async function serve(req, res) {
     for (let i = 0; i < 9; i++) res.write(chunk)
     return res.end()
   }
+  if (route === 'GET /chat/api/v2/conversations/' + oldest) {
+    res.writeHead(200, { 'Content-Length': 32 * 1024 * 1024 + 1 })
+    return res.write('over limit')
+  }
+  if (route === 'GET /chat/api/v2/conversations/' + other) {
+    const messages = structuredClone(thread.messages)
+    messages[2].content = 'a'.repeat(9 * 1024 * 1024) + 'last word'
+    return json({ json: { ...thread, id: other, messages } })
+  }
   if (route === 'GET /chat/api/v2/conversations/' + chatId) {
     if (req.headers.cookie === 'session=created') return json({ json: generated })
     assert.equal(req.headers.cookie, 'session=updated')
@@ -277,6 +286,8 @@ try {
   assert.equal(first.hasMore, true)
   assert.deepEqual(await api.list(1), { conversations: [], hasMore: false })
   const chat = await api.get(chatId)
+  assert.ok((await api.get(other)).messages[2].content.endsWith('last word'))
+  await assert.rejects(api.get(oldest), { code: 'CHAT_LIMIT', message: /32 MiB/ })
   assert.deepEqual(messagePath(chat).map(m => m.id), [root, 'b'])
   assert.deepEqual(messagePath(chat, 'a').map(m => m.id), [root, 'a', 'c'])
   assert.equal(messagePath(chat, 'a')[2].updates[0].model, model)

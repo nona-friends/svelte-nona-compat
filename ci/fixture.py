@@ -46,10 +46,11 @@ def defaults():
 
 download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
 history_account = 'history=' + nonce
+search_account = 'search=' + nonce
 models_account = 'models=' + nonce
 replay_account = 'replay=' + nonce
 share_accounts = {role: 'share_' + role + '=' + nonce for role in ['owner', 'reader']}
-profiles = {cookie: defaults() for cookie in [guest, history_account, models_account, replay_account,
+profiles = {cookie: defaults() for cookie in [guest, history_account, search_account, models_account, replay_account,
                                              *download_accounts.values(), *share_accounts.values()]}
 settings_writes = 0
 
@@ -140,6 +141,35 @@ for index in range(9):
     add(record, root, 'user', 'Expedition entry ' + str(index) + ' ' + nonce)
     history[key] = record
 history_ids = list(history)
+
+
+# The v2 index has titles, not messages. Use short overlapping pages like
+# the history fixture and keep the only branched conversation on page two.
+search_chats = {}
+for index in range(9):
+    title = {0: 'Starting point', 7: 'Viewpoints', 8: 'Amber reference'}.get(index, f'Worksheet {index}')
+    row = chat(f'{2000 + index:024x}', title, models[0], search_chats)
+    row.update(shared=False, updatedAt=f'2026-03-{21 - index:02d}T12:00:00.000Z')
+    parent = row['rootMessageId']
+    if index == 0:
+        add(row, parent, 'user', 'Notebook ' + nonce)
+    elif index < 7:
+        sample = 'Amber sample 1, pure amber' if index == 1 else f'Amber sample {index}'
+        sent = add(row, parent, 'user', sample if index % 2 else 'Which pigment?')
+        padding = 'Quiet ' * 2500 if index == 2 else ''
+        add(row, sent, 'assistant', 'Dry overnight' if index % 2 else padding + f'Amber sample {index}')
+    elif index == 7:
+        sent = add(row, parent, 'user', 'Pick a viewpoint.')
+        hidden = add(row, sent, 'assistant', 'Amber orchard ' + nonce)
+        next_turn = add(row, hidden, 'user', 'Where exactly?')
+        add(row, next_turn, 'assistant', 'River bend ' + nonce)
+        add(row, sent, 'assistant', 'Main ridge ' + nonce)
+    else:
+        # None of these three mentions belong to user/assistant content.
+        row['messages'][0]['content'] = 'Amber instructions'
+        add(row, parent, 'user', 'See the attached file')
+        row['messages'][-1]['files'] = [dict(type='hash', name='Amber.txt', mime='text/plain', value='a' * 64)]
+search_ids = list(search_chats)
 
 
 # A separate disposable profile exercises the catalog without adding any
@@ -247,6 +277,50 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def search_get(self, listing, issue):
+        if self.path in (listing + '?p=0', listing + '?p=1'):
+            first = self.path.endswith('0')
+            group = search_ids[:5] if first else search_ids[4:]
+            rows = [dict(_id=key, id=key, model=models[0], modelId=models[0],
+                         title=search_chats[key]['title'], updatedAt=search_chats[key]['updatedAt'])
+                    for key in group]
+            tags = {f'conversations.{i}.updatedAt': ['Date'] for i in range(len(rows))}
+            print('PASS search index page', self.path[-1])
+            return self.reply(dict(json=dict(conversations=rows, hasMore=first), meta=dict(values=tags, v=1)),
+                              init=search_account if issue else None)
+        key = self.path.rsplit('/', 1)[-1]
+        if self.path != listing + '/' + key or key not in search_chats:
+            (tmp / 'search-unexpected').touch()
+            return self.reply({}, 400)
+        index = search_ids.index(key)
+        with (tmp / 'search-reads').open('a') as stream:
+            print(index, file=stream)
+        if index == 1 and (tmp / 'search-hold').exists():
+            (tmp / 'search-hold').unlink()
+            self.connection.settimeout(15)
+            (tmp / 'search-waiting').touch()
+            try:
+                assert not self.connection.recv(1)
+            except ConnectionResetError:
+                pass
+            (tmp / 'search-cancelled').touch()
+            print('PASS search cancelled outstanding GET')
+            return
+        if index == 2 and (tmp / 'search-reject').exists():
+            (tmp / 'search-reject').unlink()
+            print('PASS search interrupted after first match')
+            return self.reply({}, 503)
+        item = search_chats[key]
+        if index == 7 and (tmp / 'search-changed').exists():
+            # The chat still matches on a sibling, but the selected message
+            # no longer matches. Opening a different reply is not a fallback.
+            (tmp / 'search-changed').unlink()
+            item = deepcopy(item)
+            next(m for m in item['messages'] if m['id'] == hidden)['content'] = 'New location'
+            item['messages'][-1]['content'] = 'Amber ridge ' + nonce
+            print('PASS search result changed before open')
+        return self.reply(dict(json=item))
 
     def sharing_get(self, cookie, issue):
         listing = prefix + '/api/v2/conversations'
@@ -406,6 +480,12 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         cookie = self.headers.get('Cookie')
         listing = prefix + '/api/v2/conversations'
+        start_search = tmp / 'start-search'
+        if not cookie and path == listing + '?p=0' and start_search.exists():
+            start_search.unlink()
+            return self.search_get(listing, True)
+        if cookie == search_account and path.startswith(listing):
+            return self.search_get(listing, False)
         if not cookie and path == listing + '?p=0':
             for role, account in share_accounts.items():
                 marker = tmp / ('start-share-' + role)

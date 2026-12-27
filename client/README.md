@@ -113,6 +113,21 @@ keeping the first occurrence of each ID. **Search history** filters titles
 on the device. **Previous page** and **Next page** show six rows at a time.
 Use **Refresh history** to pick up changes made on another device.
 
+Enter a phrase and choose **Search messages** to scan the user and assistant
+text on every branch. Matching ignores case and treats punctuation literally.
+Each matching message appears once with an excerpt. **Open** reads the
+conversation again, checks the message ID and phrase, and opens that branch
+near the match. **Earlier text** and **Later text** navigate the surrounding
+transcript. Choose **Show titles** or edit the search field to return to the
+title filter. Deletion is disabled in message results.
+
+The phrase stays on the device. The client requests one conversation at a
+time from the connected server, so large histories can take time. Each read
+has a two-minute timeout. The result list uses an 8 MiB budget for IDs,
+excerpts and row overhead. Cancel or retry an interrupted search from
+History. Only a finished search displays results. System prompts, filenames,
+reasoning and tool updates are excluded from the text scan.
+
 **Open** loads the selected thread. Rolling date groups, UTC timestamps
 and conversation IDs help distinguish identical titles. The composer draft,
 attachments and branch selection follow the conversation ID while the
@@ -142,7 +157,7 @@ another branch in the transcript to see its attachments.
 | Choice | Data and permissions |
 | --- | --- |
 | Conversation JSON | The server's original version 1 `chat-ui-conversation-trace` for an owned conversation, including branches, tool results and attachment metadata. Up to 16 MiB. |
-| Attachment | Saved inline bytes or a file referenced by hash on the selected branch. The latter needs a Chat UI session and uses the deployment's output route. Up to 16 MiB per file. Inline data must also fit in the 8 MiB conversation response. |
+| Attachment | Saved inline bytes or a file referenced by hash on the selected branch. The latter needs a Chat UI session and uses the deployment's output route. Up to 16 MiB per file. Inline data must also fit in the 32 MiB conversation response. |
 | Account ZIP | The server checks for a signed-in administrator and `ENABLE_DATA_EXPORT=true`. It allows one export per hour. The client limits the archive to 64 MiB and never retries automatically. |
 
 Use a private folder on a trusted device. Exports can contain sensitive text
@@ -237,9 +252,10 @@ After restarting, supply the same account session to retrieve its conversations.
 The synthetic test server keeps the same guest history for both launches.
 
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
-formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
-limit and operations time out after two minutes. Full sign-in, rich content,
-file previews, custom tool servers and full-text message search are still open.
+formats. Metadata and requests have an 8 MiB limit. Complete conversation
+reads and streams have a 32 MiB limit. Operations time out after two minutes,
+with a fresh timeout per chat during search. Full sign-in, rich content,
+file previews and custom tool servers are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 

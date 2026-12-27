@@ -29,8 +29,15 @@ server refusals, draft retention and the original reply's model after restart.
 
 ![Model directory with two models from a local Chat UI test service](docs/model-list.png)
 
-Open [History](client/README.md#conversation-history) to search all pages by
-title. The timestamp and ID distinguish conversations with identical names.
+Open [History](client/README.md#conversation-history) to filter all pages
+by title. Select **Search messages** to find text across every branch and
+open the matching reply. The client reads each chat in turn and keeps the
+search phrase on this device. The [search check](ci/search.sh) covers an
+older branch, a changed message, cancellation and a long reply.
+
+![A matching message from a hidden branch in the GTK client](docs/message-search.png)
+
+The timestamp and ID distinguish conversations with identical names.
 The [GTK test](ci/history.sh) checks overlapping pages, draft restoration,
 single and bulk deletion, cancellation, server errors and restart.
 

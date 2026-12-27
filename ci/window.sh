@@ -2,6 +2,29 @@
 # Positions are measured in the initial 940x740 client area.
 source ci/clipboard.sh
 press_at() { xdotool mousemove --window "$wid" "$1" "$2" click 1; }
+# Both isolated guests have one non-default reply containing "Orchard".
+# The title query is empty of results. Only a completed body search can
+# expose the Open button. Read the transcript back in the caller.
+find_orchard() {
+  local query=Orchard
+  press_at 590 219
+  for _ in {1..16}; do
+    sleep .15
+    press_at 646 128
+    printf '%s' "$query" | xclip -selection clipboard -in
+    xdotool key --clearmodifiers ctrl+a ctrl+v
+    sleep .12
+    printf '%s' sentinel | xclip -selection clipboard -in
+    xdotool key --clearmodifiers ctrl+a ctrl+c
+    sleep .1
+    if [[ $(timeout 2 xclip -selection clipboard -out) == "$query" ]]; then break; fi
+  done
+  [[ $(timeout 2 xclip -selection clipboard -out) == "$query" ]]
+  press_at 384 128
+  sleep .85
+  scrot -o "$1"
+  press_at 860 217
+}
 select_output() {
   local picker
   press_at 842 301

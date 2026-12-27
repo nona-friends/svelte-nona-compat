@@ -15,7 +15,17 @@ copies the original reply, its retry and the branch created from an edited
 question out of the actual text view with trace disabled. It also exercises
 rename, case-insensitive title search, empty results, draft restoration
 and HTTP 503 recovery. Search filters titles locally across history pages.
-Message body search remains open.
+
+**Message search.** The [GTK check](../ci/search.sh) scans nine chats on
+two overlapping pages. It opens the seventh hit in an earlier branch, checks
+the exact transcript and draft, and reads text around a match after 15,000
+characters. It also checks a disconnected read after Cancel, a 503 during the
+scan, a changed message and a [second run without trace](message-search.png).
+[Unit checks](../client/search.test.mjs) cover Unicode, literal matches and
+page boundaries. The [API check](../client/api.test.mjs) loads a 9 MiB reply
+and rejects a declared response over 32 MiB. Verification against the pinned
+deployment with a [seeded MongoDB conversation](../ci/live-gtk.sh) is pending.
+
 The GTK scenario selects a local UTF-8 document, removes it, attaches it
 again, switches chats and overwrites the file before sending. The service
 checks the original multipart bytes and requires a hash reference when
@@ -166,7 +176,7 @@ each level. [buildSubtree][u2] by itself ends at the selected node.
 | --- | --- | --- |
 | Startup · [layout loader][u3], [flags][u4] | Open. Load public config, user, flags, settings, models, history and configured MCP servers. | Start under a non-root base path. Check the configured app name, current identity, model and available controls. Restart with an unreachable server and recover without stale data. |
 | Sign-in · [welcome][u5], [auth][u6], [callback][u7], [logout][u8] | Open. The deployment controls OIDC, session cookies and return paths. Sign-out uses POST. | Compare a guest-enabled deployment with a login-required one. Cancel login, retry, return to the requested chat and sign out. Another account must never see the first account's drafts or history. |
-| History · [sidebar][u9], [list][u10] | Partial. The client reads pages by `p` and `hasMore`, displays the date range and time per row, and searches titles across the snapshot. | Scroll across two pages. Verify the date groups, no duplicate titles for the same ID and correct selection for two chats with identical titles. |
+| History · [sidebar][u9], [list][u10] | Partial. The client reads pages by `p` and `hasMore`, displays the date range and time per row, filters titles and searches user and assistant text across branches. | Check the pinned deployment, date groups, stable navigation under server reordering and correct selection for identical titles. |
 | Thread management · [actions][u11], [detail][u12], [application settings][u13] | Partial. Rename via PATCH, delete one or all via DELETE. Keep read-only restrictions. | In a disposable account cancel both confirmations, rename a thread, reject a title over 100 characters, delete it and refresh. Check bulk removal separately. |
 | Branches · [picker][u14], [path selection][u1], [sibling insertion][u15] | Partial. Local leaf switching and insertion only. Server-backed forks may occur at a user or assistant message. | Open a link with `leafId`, change an interior branch, verify its descendants and both disabled ends. Switch back and confirm the original descendants. |
 | Composer drafts · [draft store][u16], [thread page][u1] | Partial. Text only. The upstream in-memory store keeps up to 20 drafts, including files, dashboard views and paper quotes. | Switch between threads with different unfinished attachments. Restore each once, clear it and return. Check oldest-draft eviction after 21 nonempty drafts. |

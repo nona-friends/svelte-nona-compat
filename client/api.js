@@ -185,16 +185,27 @@ function httpError(status) {
   return error
 }
 
-async function readBody(response, onChunk, allowEmpty, budget) {
+async function readBody(response, onChunk, allowEmpty, budget, completeChat) {
   if (allowEmpty && !response.body) return undefined
   requireShape(response.body, 'Empty Chat UI response')
   const reader = response.body.getReader()
   const decoder = new StringDecoder('utf8')
   let total = 0
   try {
-    const max = budget ? Math.min(limit, budget.remaining) : onChunk ? 4 * limit : limit
+    // Detail responses contain the entire tree and tool updates, including
+    // off-path turns. Give a single tree the same ceiling as a streamed turn.
+    const max = budget ? Math.min(limit, budget.remaining) : onChunk || completeChat ? 4 * limit : limit
+    function checkSize(bytes) {
+      if (!(bytes > max)) return
+      if (completeChat) {
+        const error = new Error('Conversation response exceeds the ' + max / 1048576 + ' MiB limit.')
+        error.code = 'CHAT_LIMIT'
+        throw error
+      }
+      throw new Error('Chat UI response too large')
+    }
     const size = Number(response.headers.get('content-length'))
-    requireShape(!(size > max), 'Chat UI response too large')
+    checkSize(size)
     const chunks = []
     for (;;) {
       let part
@@ -205,7 +216,7 @@ async function readBody(response, onChunk, allowEmpty, budget) {
       }
       if (part.done) break
       total += part.value.byteLength
-      requireShape(total <= max, 'Chat UI response too large')
+      checkSize(total)
       const chunk = decoder.write(part.value)
       if (!onChunk) chunks.push(chunk)
       else if (onChunk(chunk) === true) {
@@ -345,7 +356,7 @@ export function createClient(base, options = {}) {
     }
     // The download reader takes ownership of the raw response stream.
     if (init.download) return response
-    return readBody(response, onChunk, method === 'PATCH' || init.allowEmpty, budget)
+    return readBody(response, onChunk, method === 'PATCH' || init.allowEmpty, budget, init.completeChat)
   }
 
   async function historyPage(page, signal, budget) {
@@ -387,7 +398,7 @@ export function createClient(base, options = {}) {
 
   async function get(id, signal) {
     requireShape(typeof id === 'string' && (objectId.test(id) || shareId.test(id)), 'Invalid Chat UI ID')
-    return conversation(unpack(await request('/api/v2/conversations/' + id, signal)), id)
+    return conversation(unpack(await request('/api/v2/conversations/' + id, signal, { completeChat: true })), id)
   }
   const profile = settingsApi(request, unpack, !!token)
   return {

@@ -12,6 +12,7 @@
   import { choices, downloadWriter } from './files.js'
   import HistoryRow from './history-row.svelte'
   import { historyPage, historyDetail, historyTitle, rowsPerPage } from './history.js'
+  import { matchPosition, matchSplit, searchMessages, transcriptChunk } from './search.js'
   import ModelCard from './ModelCard.svelte'
   import { turnEnded } from './model-api.js'
   import { capabilities, cardsPerPage, checkMissingModel, modelDescription, modelName, modelPage, providerLabel } from './models-view.js'
@@ -58,6 +59,7 @@
   let preview = $state.raw(null)
   let waiting = $derived(stale || !!subscription || running(conversation) || !!replayTarget(conversation))
   let offset = $state(0)
+  let split = $state(0)
   let locked = $derived(!!(credentials.token || credentials.cookie || testSession))
   let readOnly = $derived(!!credentials.token || !!conversation?.shared || !!conversation?.managedBy ||
     !!conversation?.slackThreadUrl || !!conversation?.automationRepoUrl || !!conversation?.mlAssistant)
@@ -71,9 +73,9 @@
   let canBranch = $derived(message.from === 'assistant' || (message.from === 'user' &&
     reusable(message.files) && message.content.length <= 65535 && !message.content.includes('\0') &&
     message.content.isWellFormed()))
-  let last = $derived(Math.max(0, Math.ceil(text.length / chunkSize) - 1))
+  let last = $derived(Math.max(0, Math.ceil(split / chunkSize) + Math.ceil((text.length - split) / chunkSize) - 1))
   let part = $derived(Math.max(0, last - offset))
-  let displayed = $derived(chunk(text, part))
+  let displayed = $derived(transcriptChunk(text, part, split))
   const selections = new Map()
   let session = null
   let request = null
@@ -102,7 +104,9 @@
   let historyRows = $state.raw(null)
   let historyQuery = $state('')
   let historyOffset = $state(0)
-  let historyView = $derived(historyPage(historyRows ?? [], historyQuery, historyOffset))
+  let messageHits = $state.raw(null)
+  let scanning = $state(false)
+  let historyView = $derived(historyPage(messageHits ?? historyRows ?? [], historyQuery, historyOffset, !!messageHits))
   let confirmation = $state.raw(null)
   let deleting = $state(false)
   let uncertainDelete = $state(false)
@@ -627,6 +631,7 @@
     choosingDefault = false
     deleting = false
     shareWrite = ''
+    scanning = false
   }
   $effect(() => () => { detach(); stop('Closed') })
 
@@ -636,7 +641,7 @@
       detach()
       stale = true
     }
-    stop('Cancelled. Refresh to check server state.')
+    stop(scanning ? 'Message search cancelled' : 'Cancelled. Refresh to check server state.')
     if (!point) return
     run('Stopping generation…', async (signal, active) => {
       await session.stop(point.id, point.generationId ? {
@@ -664,17 +669,24 @@
   async function run(label, action) {
     if (request) return
     const controller = new AbortController()
-    const task = { controller, timeout: setTimeout(() => stop('Timed out. Refresh to retry.'), 120000) }
+    const task = { controller }
+    function renew() {
+      clearTimeout(task.timeout)
+      task.timeout = setTimeout(() => {
+        if (request === task) stop('Timed out. Refresh to retry.')
+      }, 120000)
+    }
+    renew()
     request = task
     busy = true
     status = label
     const active = () => request === task
     try {
-      await action(controller.signal, active)
+      await action(controller.signal, active, renew)
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE'].includes(error.code) ? error.message
+      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT'].includes(error.code) ? error.message
         : error.status ? httpStatus(error.status)
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (shareWrite === 'publish' && error.uncertain) sharePhase = 'unknown'
@@ -690,6 +702,7 @@
         choosingDefault = false
         deleting = false
         shareWrite = ''
+        scanning = false
         generation = null
         request = null
         busy = false
@@ -766,6 +779,7 @@
     editFiles = []
     truncateAt = -1
     offset = 0
+    split = 0
     generating = ''
     const restored = next ? takeComposerDraft(draftScope + '/' + next.id) : { draft: '', files: [] }
     draft = restored.draft
@@ -803,6 +817,7 @@
   }
   function reloadHistory(initial = false) {
     if (!historyOpen || busy || confirmation) return
+    messageHits = null
     historyRows = null
     run('Loading history…', async (signal, active) => {
       const rows = await session.history(signal)
@@ -825,6 +840,7 @@
     historyOpen = false
     historyRows = null
     historyQuery = ''
+    messageHits = null
     if (uncertainDelete) {
       // The database can commit before the server reports an error. Do
       // not allow any stale thread or index to be used after returning.
@@ -840,7 +856,64 @@
     }
     status = conversation ? 'Conversation loaded' : history.length ? 'Choose a conversation from History.' : 'No conversations yet.'
   }
+  function filterHistory(value) {
+    if (messageHits) status = 'History loaded'
+    historyQuery = value
+    messageHits = null
+    historyOffset = 0
+  }
+  function findMessages() {
+    if (busy || confirmation || !historyRows || !historyQuery.trim()) return
+    if (messageHits) return filterHistory(historyQuery)
+    scanning = true
+    historyOffset = 0
+    run('Searching messages…', async (signal, active, renew) => {
+      const hits = await searchMessages(session, historyRows, historyQuery, signal, (n, total) => {
+        if (!active()) return
+        // Apply the timeout to a stalled read, not the entire conversation index.
+        renew()
+        status = 'Searching messages · ' + n + ' of ' + total
+      })
+      if (!active()) return
+      messageHits = hits
+      status = hits.length ? 'Matching messages · ' + hits.length : 'No matching messages'
+    })
+  }
+  function openMatch(hit) {
+    if (busy || confirmation || !messageHits?.includes(hit)) return
+    const index = historyRows.indexOf(hit.row)
+    if (index < 0) return
+    run('Opening matching message…', async (signal, active) => {
+      let chat
+      try { chat = await session.get(hit.row.id, signal) }
+      catch (error) {
+        if (active() && [401, 403, 404].includes(error.status)) filterHistory(historyQuery)
+        throw error
+      }
+      if (!active()) return
+      const at = matchPosition(chat, hit, historyQuery)
+      if (at < 0) {
+        filterHistory(historyQuery)
+        status = 'Message changed. Search again.'
+        return
+      }
+      const check = tokenSession ? null : await checkMissingModel(session, models, chat, signal)
+      if (!active()) return
+      closeHistory()
+      remember()
+      install(chat, hit.messageId, hit.messageId)
+      position = index
+      title = ''
+      modelCheck = check
+      const before = transcript(path.slice(0, cursor), toolDetails, null)
+      const contentStart = (before ? before.length + 2 : 0) + (hit.from === 'user' ? 'You\n' : 'Assistant\n').length
+      split = matchSplit(text, contentStart + at)
+      offset = last - Math.ceil(split / chunkSize)
+      status = 'Message found'
+    })
+  }
   function openRow(row) {
+    if (messageHits) return openMatch(row)
     if (busy || confirmation || !historyRows?.includes(row)) return
     const index = historyRows.indexOf(row)
     run('Loading conversation…', async (signal, active) => {
@@ -852,12 +925,12 @@
     })
   }
   function askDelete(row) {
-    if (busy || confirmation || tokenSession || !historyRows?.includes(row) || row.shared) return
+    if (busy || confirmation || messageHits || tokenSession || !historyRows?.includes(row) || row.shared) return
     confirmation = { kind: 'one', row, server: scope }
     status = 'Only the conversation with this ID will be removed.'
   }
   function askDeleteAll() {
-    if (busy || confirmation || tokenSession || !historyRows?.length) return
+    if (busy || confirmation || messageHits || tokenSession || !historyRows?.length) return
     confirmation = { kind: 'all', server: scope }
     status = 'This applies to every conversation in the connected account or guest session.'
   }
@@ -1032,6 +1105,7 @@
       return
     }
     offset = 0
+    split = 0
     generating = ''
   }
 
@@ -1157,6 +1231,7 @@
       const prefix = (retryAssistant ? '' : '\n\nYou\n' + inputs) + '\n\nAssistant\n'
       generating = prefix
       offset = 0
+      split = 0
       const generationId = process.getBuiltinModule('node:crypto').randomUUID()
       generation = { id, generationId, seenContentLength: 0 }
       const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder,
@@ -1257,7 +1332,7 @@
     <button class="compact" onclick={toggleTool} disabled={busy || !tool || readOnly}>
       {selectedTools.includes(tool) ? 'Disable tool' : 'Enable tool'}
     </button>
-    <button class="compact" onclick={() => toolDetails = !toolDetails} disabled={!conversation}>
+    <button class="compact" onclick={() => { toolDetails = !toolDetails; if (split) { split = 0; offset = 0 } }} disabled={!conversation}>
       {toolDetails ? 'Hide details' : 'Tool details'}
     </button>
   </section>
@@ -1407,15 +1482,20 @@
     <section class="toolbar">
       <p class="heading">Conversation history</p>
       <button disabled={busy || !!confirmation} onclick={() => reloadHistory()}>Refresh history</button>
-      <button disabled={busy || !!confirmation || tokenSession || !historyRows?.length} onclick={askDeleteAll}>Delete all</button>
+      <button disabled={busy || !!confirmation || !!messageHits || tokenSession || !historyRows?.length} onclick={askDeleteAll}>Delete all</button>
       <button disabled={!!confirmation} onclick={busy ? cancel : closeHistory}>{busy ? 'Cancel' : 'Back to chat'}</button>
     </section>
     <p class="hint">{status}</p>
     <div hidden={!!confirmation}>
       <section>
-        <p>Search history by title</p>
+        <section>
+          <p>{messageHits ? 'Message results' : 'Search history by title'}</p>
+          <button disabled={busy || !historyRows?.length || !historyQuery.trim()} onclick={findMessages}>
+            {messageHits ? 'Show titles' : 'Search messages'}
+          </button>
+        </section>
         <input aria-label="Search history" value={historyQuery} disabled={busy || !historyRows}
-          oninput={e => { historyQuery = e.target.value; historyOffset = 0 }} />
+          oninput={e => filterHistory(e.target.value)} />
       </section>
       <section>
         <p>{historyRows ? historyView.summary : busy ? 'Waiting for the server…' : 'Refresh history to continue.'}</p>
@@ -1424,13 +1504,15 @@
         <button disabled={busy || historyView.first >= historyView.last}
           onclick={() => historyOffset = historyView.first + rowsPerPage}>Next page</button>
       </section>
-      <HistoryRow item={historyView.items[0]} number="1" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[1]} number="2" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[2]} number="3" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[3]} number="4" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[4]} number="5" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <HistoryRow item={historyView.items[5]} number="6" {current} {busy} readOnly={tokenSession} open={openRow} remove={askDelete} />
-      <p class="hint">{tokenSession ? 'Read-only token session' : 'Search filters titles on this device. Delete all always covers the entire history.'}</p>
+      <HistoryRow item={historyView.items[0]} number="1" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[1]} number="2" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[2]} number="3" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[3]} number="4" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[4]} number="5" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <HistoryRow item={historyView.items[5]} number="6" {current} {busy} messages={!!messageHits} readOnly={tokenSession} open={openRow} remove={askDelete} />
+      <p class="hint">{messageHits ? 'Open a message to see its branch. Editing the search text returns to title filtering.' :
+        (tokenSession ? 'Read-only token session. ' : 'Delete all covers the entire history. ') +
+        'Message search reads every chat. Your query stays on this device.'}</p>
     </div>
     <div hidden={!confirmation}>
       <p class="heading">{confirmation?.kind === 'all' ? 'Delete all conversations?' : 'Delete this conversation?'}</p>

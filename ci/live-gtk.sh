@@ -401,6 +401,11 @@ share_source=$(share_check seed)
 [[ $share_source =~ ^[0-9a-f]{24}$ ]]
 open_client "$base" "$dir/share-owner.log"
 expect_viewpoint Clifftop
+find_orchard "$dir/search.png"
+expect_viewpoint Orchard
+press_at 842 579
+expect_viewpoint Clifftop
+echo 'PASS Chat UI message search on a hidden MongoDB branch and return to the latest reply'
 press_at 98 579
 expect_viewpoint Orchard
 press_at 858 219

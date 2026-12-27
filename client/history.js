@@ -4,15 +4,15 @@ import { caption } from './display.js'
 // snapshot before slicing so equal titles and older pages stay selectable.
 export const rowsPerPage = 6
 
-export function historyPage(rows, query, offset) {
-  const needle = query.trim().toLowerCase()
+export function historyPage(rows, query, offset, messages = false) {
+  const needle = messages ? '' : query.trim().toLowerCase()
   const matches = needle ? rows.filter(row => row.title.toLowerCase().includes(needle)) : rows
   const count = matches.length
   const last = Math.floor(Math.max(0, count - 1) / rowsPerPage) * rowsPerPage
   const first = Math.min(last, Math.max(0, offset))
   const items = matches.slice(first, first + rowsPerPage)
   const summary = count ? (first + 1) + '–' + (first + items.length) + ' of ' + count
-    : rows.length ? 'No matching conversations' : 'No conversations yet.'
+    : messages ? 'No matching messages' : rows.length ? 'No matching conversations' : 'No conversations yet.'
   return { first, last, items, summary }
 }
 
