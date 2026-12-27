@@ -6,6 +6,14 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+Use [Files](client/README.md#files-and-exports) to save a conversation with
+all its branches or an attachment on the selected branch. Administrators
+can also request an account ZIP on deployments that allow data export.
+The [GTK scenario](ci/downloads.sh) compares the bytes saved on disk after
+a restart with those served over HTTP by a controlled test deployment.
+
+![Saving an attachment from a conversation in GTK](docs/attachment.png)
+
 Use [Settings](client/README.md#profile-settings) to save the default model,
 system prompts, streaming mode and other preferences on the server. The
 [GTK settings test](ci/settings.sh) verifies the model and prompt in a new
@@ -34,10 +42,10 @@ that the original bytes and saved attachment reference reach the service.
 This service uses synthetic data. Actual model inference and the upstream
 deployment need separate verification.
 
-To expose the GTK file picker in a Svelte component, pass a props factory
-to `mount`, for example `props: ({ chooseFile }) => ({ chooseFile })`.
-In a button handler, `await chooseFile({ title: 'Open a document' })`
-returns a local path or `null` on dismissal. A plain props object still works.
+For native dialogs, pass `props: ({ chooseFile, chooseFolder }) => ({ chooseFile, chooseFolder })`
+to `mount`. In a button handler, `await chooseFile({ title: 'Open a document' })`
+or `await chooseFolder({ title: 'Destination' })` returns a local path or
+`null` on dismissal. A plain props object still works.
 
 ## Earlier offline check
 

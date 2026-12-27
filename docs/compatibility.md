@@ -21,8 +21,8 @@ again, switches chats and overwrites the file before sending. The service
 checks the original multipart bytes and requires a hash reference when
 editing the question. The restarted process displays the saved filename.
 [Attachment tests](../client/attachments.test.mjs) also cover the model's
-image permissions, metadata validation and multipart encoding. File download,
-preview, drag and drop, full size limits and visual model inference remain open.
+image permissions, metadata validation and multipart encoding. File previews,
+drag and drop, full size limits and visual model inference remain open.
 The [API tests](../client/api.test.mjs) also check error handling and malformed
 branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
@@ -37,6 +37,17 @@ without a second call. [Selection tests](../client/tools.test.mjs) cover
 retries, disabled choices, ambiguous names and session isolation.
 [Rendering tests](../client/tool-display.test.mjs) cover failure, progress
 and preview limits. Custom servers, OAuth and full tool views remain open.
+
+**Files and exports, partial.** The [GTK check](../ci/downloads.sh) saves
+a branching conversation trace, an [attachment](attachment.png) and an
+[administrator ZIP](archive.png) from a controlled HTTP service. It tests
+the native folder chooser, refusal to overwrite, denied export and private
+permissions. It compares saved bytes and opens the ZIP after restart.
+[Download tests](../client/downloads.test.mjs) exercise limits and malformed
+responses. The [upstream scenario](../ci/live-gtk.sh) includes trace and
+attachment checks against the pinned deployment. It still requires a
+successful hosted run. Independent administrator export, large files,
+previews and comparison with the upstream browser UI remain open.
 
 **Profile settings, partial.** The [GTK check](../ci/settings.sh) edits the
 [selected model, prompt and streaming mode](preferences.png). The service

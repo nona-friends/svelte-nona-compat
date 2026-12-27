@@ -14,7 +14,7 @@ export const maxFiles = 5
 
 // A file name becomes part of a quoted multipart header and is split by
 // Chat UI at a semicolon. Treat server-supplied names as untrusted too.
-function validName(name) {
+export function validName(name) {
   return typeof name === 'string' && name.trim() && name !== '.' && name !== '..' &&
     name.isWellFormed() && !/[/\\;%"<>\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(name) &&
     Buffer.byteLength(name) <= 220

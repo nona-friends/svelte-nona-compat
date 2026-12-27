@@ -5,7 +5,8 @@ import { withScene } from './host.js'
 export function mount(gui, Component, options = {}) {
   const { props = {}, ...windowOptions } = options
   const host = scene(gui, windowOptions)
-  const componentProps = typeof props === 'function' ? props({ chooseFile: host.chooseFile }) : props
+  const componentProps = typeof props === 'function'
+    ? props({ chooseFile: host.chooseFile, chooseFolder: host.chooseFolder }) : props
   let pending = false
   let active = false
   function invalidate() {

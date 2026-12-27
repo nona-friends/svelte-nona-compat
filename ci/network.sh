@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == downloads ]]; then
+  source ci/downloads.sh
+  return
+fi
 if [[ ${SCENARIO:-all} == settings ]]; then
   source ci/settings.sh
   return
@@ -159,4 +163,5 @@ capture history
 grep -Fq 'PASS supplied session on restart' "$log/fixture.log"
 close_client
 unset NONA_CHAT_COOKIE
+if [[ ${SCENARIO:-all} == all ]]; then source ci/downloads.sh; fi
 source ci/settings.sh

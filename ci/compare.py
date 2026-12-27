@@ -40,6 +40,18 @@ assert messages[0]["files"] == [
 with request(f"/conversation/{chat_id}/output/{digest}") as reply:
     assert reply.headers.get("Content-Type") == "text/plain", "Wrong stored MIME type"
     assert reply.read() == note, "Downloaded attachment differs from the selected file"
+downloads = root / "downloads"
+assert (downloads / "note.txt").read_bytes() == note
+trace = json.loads((downloads / "trace.json").read_bytes())
+assert trace["format"] == "chat-ui-conversation-trace" and trace["version"] == 1
+saved = trace["conversation"]
+assert saved["id"] == chat_id and saved["model"] == chat["model"]
+trace_turns = [m for m in saved["messages"] if m["from"] != "system"]
+assert [(m["from"], m["content"].strip()) for m in trace_turns] == turns
+assert trace_turns[0]["files"] == messages[0]["files"]
+for downloaded in downloads.iterdir():
+    assert downloaded.is_file() and (downloaded.stat().st_mode & 0o777) == 0o600
+print("PASS native JSON trace and exact saved attachment from the upstream server")
 
 partial = False
 for sample in (root / "frames").glob("*.txt"):

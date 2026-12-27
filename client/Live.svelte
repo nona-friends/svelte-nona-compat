@@ -7,8 +7,9 @@
   import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
   import { supportsTools } from './tools.js'
   import { formatTools } from './tool-display.js'
+  import { choices, downloadWriter } from './files.js'
 
-  let { endpoint = '', credentials = {}, testSession = false, chooseFile } = $props()
+  let { endpoint = '', credentials = {}, testSession = false, chooseFile, chooseFolder } = $props()
   let server = $state(endpoint)
   let connected = $state(false)
   let busy = $state(false)
@@ -69,6 +70,50 @@
   let generation = null
 
   let settingsOpen = $state(false)
+  let filesOpen = $state(false)
+  let downloads = $state.raw([])
+  let selectedFile = $state(0)
+  let download = $derived(downloads[selectedFile])
+  let directory = $state('')
+  let filename = $state('')
+
+  function selectFile(index) {
+    selectedFile = index
+    filename = downloads[index].name
+    status = 'Choose a destination and a new filename.'
+  }
+  function openFiles() {
+    downloads = choices(conversation, path)
+    selectFile(0)
+    filesOpen = true
+  }
+  function closeFiles() {
+    filesOpen = false
+    downloads = []
+    status = 'Closed files'
+  }
+  async function browse() {
+    choosing = true
+    busy = true
+    try {
+      const chosen = await chooseFolder({ title: 'Save files in' })
+      if (chosen && Array.from(chosen).length <= 1024) directory = chosen
+      else if (chosen) status = 'The selected folder path is too long.'
+    } catch { status = 'Unable to open the folder chooser.' }
+    finally { choosing = false; busy = false }
+  }
+  function saveFile() {
+    const item = download
+    run('Downloading…', async (signal, active) => {
+      const save = downloadWriter(directory, filename, item)
+      const bytes = item.kind === 'archive' ? await session.exportArchive(signal)
+        : item.kind === 'trace' ? await session.exportTrace(conversation.id, signal)
+        : await session.downloadAttachment(conversation.id, item.file, signal)
+      if (!active()) return
+      save(bytes)
+      status = 'Saved ' + bytes.length + ' bytes'
+    })
+  }
   let savedSettings = $state.raw(null)
   let form = $state.raw(null)
   let changes = $state.raw({})
@@ -254,7 +299,9 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = error.code === 'CHAT_SETTINGS' ? error.message : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.' : '')
+      status = ['CHAT_SETTINGS', 'CHAT_DOWNLOAD', 'PRIVATE_FILE'].includes(error.code) ? error.message
+        : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.'
+          : error.status === 403 ? ' · Access denied.' : error.status === 429 ? ' · Rate limit reached.' : '')
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (stale) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
     } finally {
@@ -629,7 +676,7 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={settingsOpen}>
+  <div class="workspace" hidden={settingsOpen || filesOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -656,7 +703,10 @@
       {editing ? 'Cancel edit' : message.from === 'assistant' ? 'Retry reply' : 'Edit turn'}
     </button>
   </section>
-  <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
+  <section>
+    <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
+    <button class="compact" onclick={openFiles} disabled={!connected || navigating}>Files</button>
+  </section>
   <p class="hint">{attachments.length ? 'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
     : caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
   <section>
@@ -690,6 +740,37 @@
     <p class="hint">{credentials.token ? 'Read-only token session' : (caption(models[model]?.id) || 'No model selected')}</p>
     <button class="compact" onclick={preferences} disabled={!connected || navigating || !!credentials.token}>Settings</button>
   </section>
+  </div>
+  <div class="workspace" hidden={!filesOpen}>
+    <section class="toolbar">
+      <p class="heading">Files and exports</p>
+      <button onclick={closeFiles} disabled={busy}>Back to chat</button>
+    </section>
+    <p class="hint">{status}</p>
+    <p class="heading">{caption(conversation?.title) || 'Account'}</p>
+    <p class="hint">Browse the conversation trace, attachments on the active branch and the account archive.</p>
+    <section>
+      <p>{(selectedFile + 1) + ' of ' + downloads.length + '   ·   ' + (download?.label ?? '')}</p>
+      <button class="compact" disabled={busy || downloads.length < 2}
+        onclick={() => selectFile((selectedFile + downloads.length - 1) % downloads.length)}>Previous file</button>
+      <button class="compact" disabled={busy || downloads.length < 2}
+        onclick={() => selectFile((selectedFile + 1) % downloads.length)}>Next file</button>
+    </section>
+    <p class="hint">{download?.detail || ''}</p>
+    <p>Destination folder</p>
+    <section>
+      <input aria-label="Destination folder" disabled={busy} value={directory} oninput={e => directory = e.target.value} />
+      <button onclick={browse} disabled={busy}>Choose folder</button>
+    </section>
+    <p>File name</p>
+    <section>
+      <input aria-label="File name" disabled={busy} value={filename} oninput={e => filename = e.target.value} />
+      <button onclick={busy ? cancel : saveFile} disabled={choosing || !directory || !filename}>
+        {busy ? 'Cancel' : 'Save file'}
+      </button>
+    </section>
+    <p class="hint">Files can include sensitive conversations and tool data. Use a private folder.</p>
+    <p class="hint">Existing files are never replaced. Only save content from a trusted deployment.</p>
   </div>
   <div class="workspace" hidden={!settingsOpen}>
     <section class="toolbar">

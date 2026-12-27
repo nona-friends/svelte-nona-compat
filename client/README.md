@@ -26,6 +26,32 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Files and exports
+
+Choose **Files** after connecting. Use **Previous file** and **Next file** to
+select an export or attachment. Enter an absolute destination directory or
+use **Choose folder**. Check the suggested name, then select **Save file**.
+Use **Cancel** to stop a download and **Back to chat** to return. Select
+another branch in the transcript to see its attachments.
+
+| Choice | Data and permissions |
+| --- | --- |
+| Conversation JSON | The server's original version 1 `chat-ui-conversation-trace` for an owned conversation, including branches, tool results and attachment metadata. Up to 16 MiB. |
+| Attachment | Saved inline bytes or a file referenced by hash on the selected branch. The latter needs a Chat UI session and uses the deployment's output route. Up to 16 MiB per file. Inline data must also fit in the 8 MiB conversation response. |
+| Account ZIP | The server checks for a signed-in administrator and `ENABLE_DATA_EXPORT=true`. It allows one export per hour. The client limits the archive to 64 MiB and never retries automatically. |
+
+Use a private folder on a trusted device. Exports can contain sensitive text
+and tool data. The client creates a new file with mode `0600` on Linux.
+It refuses existing names and checks that the destination still refers to
+the selected directory before saving. The file stays on disk across restarts.
+The client does not publish a share link or extract the archive.
+
+Account exports can omit attachments unavailable on the server. The client
+checks ZIP directory records and the presence of `conversations.json` and
+`assistants.json`. ZIP64 is unsupported. The client does not decompress
+entries or verify CRCs. The [GTK test](../ci/downloads.sh) separately opens
+the saved test ZIP and checks its entries, contents and CRCs after restart.
+
 ### Profile settings
 
 Connect to your deployment and open **Settings** in the bottom row. The
@@ -108,7 +134,7 @@ The synthetic test server keeps the same guest history for both launches.
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
 limit and operations time out after two minutes. Full sign-in, rich content,
-file downloads, custom tool servers and full-text message search are still open.
+file previews, custom tool servers and full-text message search are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 

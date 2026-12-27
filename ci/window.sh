@@ -2,6 +2,31 @@
 # Positions are measured in the initial 940x740 client area.
 source ci/clipboard.sh
 press_at() { xdotool mousemove --window "$wid" "$1" "$2" click 1; }
+select_output() {
+  local picker
+  press_at 842 301
+  picker=$(timeout 7 xdotool search --sync --onlyvisible --name '^Save files in$' | tail -1)
+  timeout 5 xdotool windowactivate --sync "$picker"
+  sleep .25
+  printf '%s' "$1" | xclip -selection clipboard -in
+  xdotool key --clearmodifiers ctrl+l
+  sleep .15
+  xdotool key --clearmodifiers ctrl+v
+  sleep .25
+  xdotool key --clearmodifiers Return
+  timeout 7 bash -c 'until [[ $(xdotool getactivewindow) == "$1" ]]; do sleep .08; done' _ "$wid"
+  timeout 5 xdotool windowactivate --sync "$wid"
+  sleep .25
+}
+save_download_as() {
+  press_at 387 380
+  xdotool key --clearmodifiers ctrl+a
+  xdotool type --clearmodifiers --delay 25 -- "$1"
+  sleep .15
+  press_at 842 379
+  timeout 10 bash -c 'until test -s "$1"; do kill -0 "$2" || exit 1; sleep .1; done' _ "$2/$1" "$pid"
+  sleep .25
+}
 # Shared by the loopback service check and the upstream deployment. The
 # hosted client deliberately runs without trace or semantic test hooks.
 edit_profile() {

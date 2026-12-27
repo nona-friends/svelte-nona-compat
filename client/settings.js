@@ -114,7 +114,7 @@ export function settingsApi(request, unpack, readOnly) {
       const user = unpack(response)
       if (typeof user.id !== 'string' || !/^[0-9a-f]{24}$/i.test(user.id) ||
           (user.username != null && user.username !== '' && !label(user.username))) reject('Invalid Chat UI account.')
-      return { id: user.id, username: user.username ?? '' }
+      return { id: user.id, username: user.username ?? '', ...(typeof user.isAdmin === 'boolean' ? { isAdmin: user.isAdmin } : {}) }
     },
     async isHuggingChat(signal) {
       const config = unpack(await request('/api/v2/public-config', signal))

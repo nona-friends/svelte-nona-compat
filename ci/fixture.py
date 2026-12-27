@@ -1,6 +1,7 @@
 """Exercise the pinned Chat UI wire contracts over real HTTP with synthetic data."""
 import base64
 import hashlib
+import io
 import json
 import mcp_fixture
 import re
@@ -8,6 +9,7 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +42,8 @@ def defaults():
                 reasoningOverrides={archived: True}, reasoningEffortOverrides={archived: 'medium'})
 
 
-profiles = {guest: defaults()}
+download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
+profiles = {cookie: defaults() for cookie in [guest, *download_accounts.values()]}
 settings_writes = 0
 
 
@@ -73,18 +76,60 @@ right = add(one, question, 'assistant', 'Coastal path')
 two = chat(ids[1], 'Older notes', models[0])
 add(two, two['rootMessageId'], 'user', 'Yesterday at the lighthouse')
 
+# The two download sessions use their own copy. The ordinary branch, tool and
+# settings fixtures above keep their original messages and profile unchanged.
+route = ('Coastal path · Казань 🐝\n' + nonce + '\n').encode()
+route_hash = hashlib.sha256(route).hexdigest()
+saved_chat = dict(one, messages=[dict(m) for m in one['messages']], preprompt='',
+                  createdAt='2026-01-01T12:00:00.000Z', updatedAt='2026-01-01T12:01:00.000Z')
+saved_chat['messages'][1]['files'] = [
+    dict(type='hash', name='route.txt', mime='text/plain', value=route_hash)
+]
+trace = dict(format='chat-ui-conversation-trace', version=1, exportedAt='2026-01-02T03:04:05.000Z',
+             conversation=saved_chat, services=[], artefacts=[], agentRuns=[], agentCalls=[],
+             sources=[], files=[], toolImages=[])
+
+
+def archive():
+    output = io.BytesIO()
+    filename = f'file-{ids[0]}-{route_hash[:8]}.txt'
+    # The pinned account route exports a legacy message shape and a separate
+    # list of assistants, with the original file bytes in their own member.
+    messages = [dict({k: v for k, v in m.items() if k != 'updates'}, files=[filename])
+                for m in saved_chat['messages']]
+    conversation = dict(saved_chat, messages=messages)
+    conversation['_id'] = conversation.pop('id')
+    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as data:
+        data.writestr(filename, route)
+        data.writestr('conversations.json', json.dumps([conversation], indent=2))
+        data.writestr('assistants.json', '[]')
+    return output.getvalue()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(self.command, self.path, fmt % args)
 
-    def reply(self, obj, status=200, init=False):
+    def reply(self, obj, status=200, init=None):
         data = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(status)
         if init:
-            self.send_header('Set-Cookie', guest + '; Path=/; HttpOnly')
+            self.send_header('Set-Cookie', init + '; Path=/; HttpOnly')
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def download(self, label, filename, mime, data):
+        assert self.headers.get('Accept-Encoding') == 'identity'
+        assert self.headers.get('Range') is None
+        (tmp / ('expected-' + label)).write_bytes(data)
+        print('PASS download', label, len(data))
+        self.send_response(200)
+        self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        self.send_header('Content-Type', mime)
+        if label != 'archive':
+            self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -96,22 +141,48 @@ class Handler(BaseHTTPRequestHandler):
             # Trace starts intentionally ignore CLI credentials. Only a single
             # marked bootstrap may reissue the synthetic cookie after a restart.
             issue = tmp / 'issue-settings-cookie'
-            if not cookie and issue.exists():
+            account = tmp / 'issue-download-cookie'
+            if not cookie and account.exists():
+                cookie = download_accounts[account.read_text().strip()]
+                account.unlink()
+            elif not cookie and issue.exists():
                 issue.unlink()
                 print('PASS reissued settings guest cookie')
-            elif cookie != guest and (session_opened or cookie):
+            elif cookie not in profiles and (session_opened or cookie):
                 return self.reply({}, 401)
             if cookie == guest and (tmp / 'restart').exists():
                 print('PASS supplied session on restart')
             if cookie == guest and ids[3] in chats and settings_writes == 1:
                 print('PASS persisted prompt chat in history')
             session_opened = True
-            rows = [dict(id=key, _id=key, title=item['title'], model=item['model'])
-                    for key, item in chats.items()]
+            visible = [saved_chat] if cookie in download_accounts.values() else chats.values()
+            rows = [dict(id=item['id'], _id=item['id'], title=item['title'], model=item['model'])
+                    for item in visible]
             return self.reply(dict(json=dict(conversations=rows, hasMore=False),
-                                   meta=dict(values={'conversations.0._id': [['custom','ObjectId']]}, v=1)), init=True)
+                                   meta=dict(values={'conversations.0._id': [['custom','ObjectId']]}, v=1)),
+                              init=cookie or guest)
         if cookie not in profiles:
             return self.reply({}, 401)
+        if path == prefix + '/api/v2/export':
+            if cookie == guest:
+                return self.reply({}, 401)
+            if cookie != download_accounts['admin']:
+                print('PASS non-admin archive denied')
+                return self.reply({}, 403)
+            if (tmp / 'expected-archive').exists():
+                return self.reply({}, 429)
+            return self.download('archive', 'export.zip', 'application/zip', archive())
+        if cookie in download_accounts.values():
+            if path == prefix + '/api/v2/user':
+                return self.reply(dict(json=dict(id='f' * 24, username='Reader',
+                                                 isAdmin=cookie == download_accounts['admin'])))
+            if path == prefix + '/api/v2/conversations/' + ids[0]:
+                return self.reply(dict(json=saved_chat))
+            if path == prefix + '/api/v2/conversations/' + ids[0] + '/export':
+                return self.download('trace', ids[0] + '-field-notes.json', 'application/json; charset=utf-8',
+                                     json.dumps(trace, indent=2, ensure_ascii=False).encode())
+            if path == prefix + '/conversation/' + ids[0] + '/output/' + route_hash:
+                return self.download('attachment', route_hash[:8] + '.txt', 'text/plain', route)
         if path == prefix + '/api/v2/models':
             return self.reply(dict(json=[dict(id=m, supportsTools=m == models[0]) for m in models]))
         for model in models:
@@ -150,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global stream_id, settling, settings_writes
         cookie = self.headers.get('Cookie')
-        if cookie not in profiles or self.headers.get('Origin') != origin:
+        if cookie != guest or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         length = int(self.headers['Content-Length'])
         body = self.rfile.read(length)

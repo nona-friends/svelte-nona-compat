@@ -2,6 +2,7 @@ import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
 import { fileParts } from './attachments.js'
 import { serverCatalog, toolSelection } from './tools.js'
 import { preprompt, settingsApi } from './settings.js'
+import { downloadsApi } from './downloads.js'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -287,7 +288,8 @@ export function createClient(base, options = {}) {
   async function request(path, signal, init = {}) {
     if (signal?.aborted) throw signal.reason
     const { method = 'GET', body, type = 'application/json', onChunk, budget } = init
-    const headers = { accept: onChunk ? 'application/jsonl, application/json' : 'application/json' }
+    const headers = { accept: init.download || (onChunk ? 'application/jsonl, application/json' : 'application/json') }
+    if (init.download) headers['accept-encoding'] = 'identity'
     const cookie = jar.read()
     if (cookie) headers.cookie = cookie
     if (token) {
@@ -311,6 +313,8 @@ export function createClient(base, options = {}) {
       }
       throw error
     }
+    // The download reader takes ownership of the raw response stream.
+    if (init.download) return response
     return readBody(response, onChunk, method === 'PATCH' || init.allowEmpty, budget)
   }
 
@@ -332,6 +336,7 @@ export function createClient(base, options = {}) {
 
   return {
     ...settingsApi(request, unpack, !!token),
+    ...downloadsApi(request, objectId, shareId, !!token),
     list(page = 0, signal) {
       return historyPage(page, signal)
     },

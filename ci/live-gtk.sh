@@ -97,6 +97,15 @@ close_client
 mv -- "$tmp/note.txt" "$dir/note.txt"
 open_client "$base" "$dir/second.log"
 copy_final restarted
+press_at 858 219
+sleep .3
+mkdir -m 700 "$dir/downloads"
+select_output "$PWD/$dir/downloads"
+save_download_as trace.json "$dir/downloads"
+press_at 858 197
+sleep .2
+save_download_as note.txt "$dir/downloads"
+scrot -o "$dir/downloads.png"
 close_client
 python3 -B ci/compare.py
 

@@ -190,5 +190,9 @@ export function scene(gui, options) {
     if (!opened || closed) throw new Error('File selection requires an open window')
     return win.chooseFile(options)
   }
-  return { root, commit, open, chooseFile }
+  function chooseFolder(options) {
+    if (!opened || closed) throw new Error('Folder selection requires an open window')
+    return win.chooseFolder(options)
+  }
+  return { root, commit, open, chooseFile, chooseFolder }
 }
