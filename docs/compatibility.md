@@ -28,6 +28,16 @@ branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
 
+**Tool selection and results.** The [GTK scenario](../ci/network.sh) checks
+model preference overrides and configured server selection. The controlled
+Chat UI service invokes a separate [MCP endpoint](../ci/mcp_fixture.py) over
+loopback HTTP. A progress receipt gates the call. The test reads the same
+unique [tool result](tools.png) from the native transcript after restart
+without a second call. [Selection tests](../client/tools.test.mjs) cover
+retries, disabled choices, ambiguous names and session isolation.
+[Rendering tests](../client/tool-display.test.mjs) cover failure, progress
+and preview limits. Custom servers, OAuth and full tool views remain open.
+
 **Upstream integration check.** The hosted [upstream job](../.github/workflows/native.yml)
 extracts the archive produced by the desktop job, verifies it and starts
 [Chat UI at the pinned revision](https://github.com/huggingface/chat-ui/tree/d5bc26d235f2f4c887d401201557d997830e82cf)
@@ -39,6 +49,12 @@ requires a prefix copied during generation, the full reply in GTK before and
 after relaunch and matching messages retrieved from the Chat UI API.
 It also checks the UTF-8 document in the model input, the saved hash and
 the original bytes retrieved through the authenticated output route.
+After the CPU scenario passes, a second conversation selects a deterministic
+[tool provider](../ci/tool_provider.py) to exercise the pinned server's MCP
+loop. The endpoint requires a server-only test header. The check compares
+the MCP receipt, the provider's second round, the [saved updates](../ci/check_tools.py)
+and the reopened native transcript. This second scenario tests tool routing
+and persistence separately from the CPU inference check.
 This is a test specification. Check the run on the exact PR commit for its
 outcome. The model and server are test dependencies and stay out of the archive.
 

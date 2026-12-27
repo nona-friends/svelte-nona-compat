@@ -4,9 +4,16 @@ This preview compiles a [Hugging Face Chat UI client](client/README.md)
 with Svelte 5.53.7 and [Nona 0.38.0](https://github.com/nona-friends/nona/releases/tag/v0.38.0).
 Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
-tracks the remaining work, including login, file previews, tools and model configuration.
+tracks the remaining work, including login, file previews, tool authorization and model configuration.
+
+Select a configured [MCP server](client/README.md#tools) for a conversation,
+follow progress and inspect the saved result. The GTK test uses a separate
+loopback MCP service. It verifies the original result after restart and
+checks that disabling the server keeps it out of the next turn.
 
 ![The GTK client after editing a question and receiving a new branch](docs/edited.png)
+
+![A tool result recovered in the native chat window](docs/tools.png)
 
 The [network check](ci/network.sh) passed on Ubuntu 24.04 in WSL 1 with GTK
 4.14.5 and Nona 0.38.0. A separate [test service](ci/fixture.py) checks the

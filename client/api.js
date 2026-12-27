@@ -1,5 +1,6 @@
 import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
 import { fileParts } from './attachments.js'
+import { serverCatalog, toolSelection } from './tools.js'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -280,6 +281,7 @@ export function createClient(base, options = {}) {
   requireShape(!token || (typeof token === 'string' && !options.cookie && token.length <= 8192 &&
     /^[!-~]+$/.test(token)), 'Invalid Chat UI credentials')
   const jar = session(url, options.cookie)
+  let catalog = []
 
   async function request(path, signal, init = {}) {
     if (signal?.aborted) throw signal.reason
@@ -378,6 +380,21 @@ export function createClient(base, options = {}) {
       requireShape(Array.isArray(models) && models.every(model => model && typeof model.id === 'string'))
       return models
     },
+    async servers(signal) {
+      // This route returns plain JSON. Keep a private snapshot so only
+      // unchanged choices from this deployment can enter a generation.
+      const entries = await request('/api/mcp/servers', signal)
+      if (signal?.aborted) throw signal.reason
+      catalog = serverCatalog(entries)
+      return catalog.map(server => ({ ...server }))
+    },
+    async toolsOverrides(signal) {
+      const settings = unpack(await request('/api/v2/user/settings', signal))
+      const overrides = settings.toolsOverrides ?? {}
+      requireShape(typeof overrides === 'object' && !Array.isArray(overrides) &&
+        Object.values(overrides).every(value => typeof value === 'boolean'))
+      return overrides
+    },
     async create(model, signal) {
       requireShape(typeof model === 'string' && model.trim(), 'Missing Chat UI model')
       const raw = await request('/conversation', signal, { method: 'POST', body: JSON.stringify({ model }) })
@@ -404,6 +421,7 @@ export function createClient(base, options = {}) {
     },
     async send(id, payload, onEvent, signal) {
       requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')
+      requireShape(!token, 'A Chat UI session is required for writes')
       // With is_retry, id identifies the selected message itself. A user edit
       // supplies new inputs. An assistant retry must omit inputs altogether.
       requireShape(payload.is_retry === undefined || typeof payload.is_retry === 'boolean',
@@ -419,7 +437,8 @@ export function createClient(base, options = {}) {
         (typeof payload.inputs === 'string' && payload.inputs.trim()), 'Missing Chat UI prompt')
       const data = JSON.stringify({
         inputs: payload.inputs, id: payload.id, is_retry: retry, is_continue: false,
-        generationId: payload.generationId || crypto.randomUUID()
+        generationId: payload.generationId || crypto.randomUUID(),
+        ...toolSelection(catalog, payload.servers)
       })
       // JSON.stringify escapes line breaks, so a value cannot inject a second
       // multipart delimiter. Nona fetch accepts string or byte bodies only.

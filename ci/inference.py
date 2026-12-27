@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
+import tool_provider
 
 os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -146,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             "architecture": {"input_modalities": ["text"]},
             "providers": [{"provider": "cpu", "supports_tools": False,
                            "context_length": model.config.max_position_embeddings}],
-        }]})
+        }, tool_provider.CATALOG]})
 
     def do_POST(self):
         if self.path != "/v1/chat/completions":
@@ -156,6 +157,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 128 * 1024:
                 raise ValueError("Bad request size")
             body = json.loads(self.rfile.read(size))
+            if body["model"].split(":", 1)[0] == tool_provider.MODEL:
+                return tool_provider.serve(self, body, output)
             messages = read_messages(body)
             stream = body.get("stream") is True
             requested = body.get("max_completion_tokens") or body.get("max_tokens") or MAX_TOKENS

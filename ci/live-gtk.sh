@@ -99,3 +99,33 @@ open_client "$base" "$dir/second.log"
 copy_final restarted
 close_client
 python3 -B ci/compare.py
+
+# A second provider implements the tool-call protocol only. The CPU test
+# above must pass independently before this conversation can be created.
+log=$dir
+open_client "$base" "$dir/tools.log"
+wait_for_text 'Attachment · note.txt'
+press_at 248 701
+press_at 382 701
+python3 -B ci/check_tools.py created
+sleep .5
+press_at 82 289
+sleep 1
+press_at 724 289
+press_at 470 640
+xdotool type --clearmodifiers --delay 18 -- 'Use the weather tool for Paris.'
+press_at 98 701
+python3 -B ci/check_tools.py saved
+weather=$(cat "$dir/weather.txt")
+receipt="Weather confirmed ${weather##* }"
+wait_for_text "$receipt"
+wait_for_text 'Tool · weather · completed'
+close_client
+open_client "$base" "$dir/tools-restart.log"
+wait_for_text "$receipt"
+if grep -Fq "$weather" "$log/copied.txt"; then exit 1; fi
+press_at 858 289
+wait_for_text "Result · $weather"
+scrot -o "$dir/tools-restart.png"
+close_client
+echo 'PASS native selection, configured MCP server, tool result in history and restart'

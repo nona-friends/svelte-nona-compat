@@ -14,7 +14,9 @@ select_attachment() {
   xdotool key --clearmodifiers ctrl+v
   sleep .25
   xdotool key --clearmodifiers Return
-  timeout 7 bash -c 'while xdotool search --onlyvisible --name "^Attach a file$" >/dev/null; do sleep .08; done'
+  # Wait for the owner to regain focus without walking GTK's disappearing
+  # child windows, which can race X_QueryTree and return BadWindow.
+  timeout 7 bash -c 'until [[ $(xdotool getactivewindow) == "$1" ]]; do sleep .08; done' _ "$wid"
   timeout 5 xdotool windowactivate --sync "$wid"
   sleep .25
 }

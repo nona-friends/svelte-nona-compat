@@ -5,6 +5,8 @@
   import { caption, chunk, chunkSize } from './display.js'
   import { isConversationGenerationActive } from './upstream/src/lib/utils/generationState.ts'
   import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
+  import { supportsTools } from './tools.js'
+  import { formatTools } from './tool-display.js'
 
   let { endpoint = '', credentials = {}, testSession = false, chooseFile } = $props()
   let server = $state(endpoint)
@@ -29,6 +31,12 @@
   let uploadOrder = $derived([...attachments.filter(f => f.type === 'base64'),
     ...attachments.filter(f => f.type === 'hash')])
   let choosing = $state(false)
+  let tools = $state.raw([])
+  let toolIndex = $state(0)
+  let tool = $derived(tools[toolIndex])
+  let selectedTools = $state.raw([])
+  let toolDetails = $state(false)
+  let liveTools = $state.raw([])
   let title = $state('')
   let filter = $state('')
   let edit = $state(null)
@@ -44,7 +52,9 @@
     !!conversation?.slackThreadUrl || !!conversation?.automationRepoUrl || !!conversation?.mlAssistant)
   let message = $derived(path[cursor] ?? { id: '' })
   let siblings = $derived(path[cursor - 1]?.children ?? [message.id])
-  let text = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), generating))
+  let savedText = $derived(transcript(truncateAt < 0 ? path : path.slice(0, truncateAt), toolDetails))
+  let streamTools = $derived(formatTools(liveTools, toolDetails))
+  let text = $derived(savedText + generating + (streamTools ? '\n' + streamTools : ''))
   let canBranch = $derived(message.from === 'assistant' || (message.from === 'user' &&
     reusable(message.files) && message.content.length <= 65535 && !message.content.includes('\0') &&
     message.content.isWellFormed()))
@@ -67,18 +77,21 @@
   function restoreTranscript() {
     if (!generating) return
     generating = ''
+    liveTools = []
     truncateAt = -1
     stale = true
   }
 
-  function transcript(messages, stream) {
+  function transcript(messages, detailed) {
     const body = messages.filter(m => m.from !== 'system').map(m => {
       const who = m.from === 'user' ? 'You' : m.from === 'assistant' ? 'Assistant' : m.from
       const list = Array.isArray(m.files) ? m.files.slice(0, 100) : []
+      const calls = m.from === 'assistant' ? formatTools(m.updates, detailed) : ''
       return who + '\n' + String(m.content ?? '') +
-        list.map(f => '\nAttachment · ' + (caption(f?.name) || 'File')).join('')
+        list.map(f => '\nAttachment · ' + (caption(f?.name) || 'File')).join('') +
+        (calls ? '\n' + calls : '')
     }).join('\n\n')
-    return body + stream
+    return body
   }
 
   function stop(reason) {
@@ -180,6 +193,11 @@
         if (chain[i].children?.length > 1) index = i + 1
       }
     }
+    if (conversation?.id !== next?.id || conversation?.model !== next?.model) {
+      resetTools()
+      toolDetails = false
+    }
+    liveTools = []
     conversation = next
     stale = false
     path = chain
@@ -363,6 +381,46 @@
     if (editing) editFiles = next
     else files = next
   }
+
+  function resetTools() {
+    tools = []
+    toolIndex = 0
+    selectedTools = []
+  }
+
+  function discoverTools() {
+    if (!conversation || navigating || readOnly) return
+    resetTools()
+    run('Loading tool servers…', async (signal, active) => {
+      const current = models.find(m => m.id === conversation.model)
+      let overrides = {}
+      try { overrides = await session.toolsOverrides(signal) }
+      catch (error) {
+        // Deployments without a settings endpoint still advertise model flags.
+        if (error.status !== 404) throw error
+      }
+      if (!active()) return
+      if (!supportsTools(current, overrides)) {
+        status = 'Tools are unavailable for this model.'
+        return
+      }
+      const catalog = await session.servers(signal)
+      if (!active()) return
+      tools = catalog
+      status = tools.length ? caption(tool.name + ' · ' + tool.url) : 'No available tool servers.'
+    })
+  }
+
+  function cycleTool() {
+    toolIndex = (toolIndex + 1) % tools.length
+    status = caption(tool.name + ' · ' + tool.url)
+  }
+  function toggleTool() {
+    if (busy || !tool || readOnly) return
+    selectedTools = selectedTools.includes(tool) ? selectedTools.filter(t => t !== tool) : [...selectedTools, tool]
+    status = selectedTools.length ? 'Enabled for this conversation · ' + caption(selectedTools.map(t => t.name).join(', '))
+      : 'All tool servers disabled'
+  }
   async function attach() {
     if (busy || !conversation || readOnly || attachments.length >= maxFiles) return
     choosing = true
@@ -403,9 +461,21 @@
       offset = 0
       const generationId = process.getBuiltinModule('node:crypto').randomUUID()
       generation = { id, generationId, seenContentLength: 0 }
-      const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder }
+      const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder,
+        servers: selectedTools }
+      const calls = new Map()
       const result = await session.send(id, payload, update => {
         if (!active()) return
+        if (update.type === 'tool' && typeof update.uuid === 'string' && update.uuid.length <= 256 &&
+            ['call', 'eta', 'progress', 'result', 'error'].includes(update.subtype)) {
+          // Only keep each call's most recent progress event. Some tools
+          // report thousands of updates between two generated text tokens.
+          if (!calls.has(update.uuid)) calls.set(update.uuid, new Map())
+          calls.get(update.uuid).set(update.subtype, update)
+          if (calls.size > 24) calls.delete(calls.keys().next().value)
+          liveTools = Array.from(calls.values()).flatMap(parts => Array.from(parts.values()))
+          return
+        }
         if (update.type === 'stream') tokens += update.token
         if (update.type === 'finalAnswer') tokens = update.text
         generation.seenContentLength = tokens.length
@@ -459,6 +529,19 @@
   <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
   <p class="hint">{attachments.length ? 'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
     : caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
+  <section>
+    <button class="compact" onclick={discoverTools} disabled={navigating || readOnly || !conversation}>
+      {tools.length ? 'Reload tools' : 'Load tools'}
+    </button>
+    <button class="compact" onclick={cycleTool} disabled={busy || tools.length < 2}>Next server</button>
+    <p class="hint">{tool ? (toolIndex + 1) + ' / ' + tools.length + ' · ' + tool.name + ' · ' + selectedTools.length + ' enabled' : 'Tool servers off'}</p>
+    <button class="compact" onclick={toggleTool} disabled={busy || !tool || readOnly}>
+      {selectedTools.includes(tool) ? 'Disable tool' : 'Enable tool'}
+    </button>
+    <button class="compact" onclick={() => toolDetails = !toolDetails} disabled={!conversation}>
+      {toolDetails ? 'Hide details' : 'Tool details'}
+    </button>
+  </section>
   <textarea readonly aria-label="Conversation" value={displayed}></textarea>
   <section>
     <button class="compact" onclick={() => offset = offset + 1} disabled={part === 0}>Earlier text</button>

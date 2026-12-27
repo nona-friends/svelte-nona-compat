@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import mcp_fixture
 import re
 import sys
 import threading
@@ -84,7 +85,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Cookie') != 'guest=' + nonce:
             return self.reply({}, 401)
         if path == prefix + '/api/v2/models':
-            return self.reply(dict(json=[dict(id=m) for m in models]))
+            return self.reply(dict(json=[dict(id=m, supportsTools=m == models[0]) for m in models]))
+        if path == prefix + '/api/v2/user/settings':
+            return self.reply(dict(json=dict(toolsOverrides={models[0]: False, models[1]: True})))
+        if path == prefix + '/api/mcp/servers':
+            return self.reply([dict(id='base-weather', name='weather', type='base', url=mcp.url, isLocked=False),
+                               dict(id='base-closed', name='closed', type='base', url=mcp.url, isLocked=True)])
         key = path.split('/')[-1]
         if path == prefix + '/api/v2/conversations/' + key and key in chats:
             if key == ids[2] and settling:
@@ -129,6 +135,12 @@ class Handler(BaseHTTPRequestHandler):
         fields = {p.get_param('name', header='content-disposition'): p.get_payload(decode=True)
                   for p in form.iter_parts()}
         data = json.loads(fields['data'])
+        using_tools = data.get('inputs') == 'Hello server'
+        assert data['selectedMcpServerNames'] == (['weather'] if using_tools else [])
+        # A custom record with the same name would overwrite base credentials.
+        assert data['selectedMcpServers'] == []
+        if not using_tools:
+            print('PASS tools disabled on next turn')
         files = [part for part in form.iter_parts() if part.get_param('name', header='content-disposition') == 'files']
         note = 'Small document · Казань 🐝'.encode()
         digest = hashlib.sha256(note).hexdigest()
@@ -176,6 +188,22 @@ class Handler(BaseHTTPRequestHandler):
             stopped.wait(8)
             return
         assert data['inputs'] == 'Hello server'
+        call = dict(name='weather', parameters={'city': 'Paris'})
+        tool = dict(type='tool', uuid=str(uuid.uuid4()))
+        start = dict(**tool, subtype='call', call=call)
+        for record in [start, dict(**tool, subtype='progress', progress=1, total=2)]:
+            self.wfile.write(json.dumps(record).encode() + b'\n')
+        self.wfile.flush()
+        deadline = time.monotonic() + 12
+        while not (tmp / 'progress-visible').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('GTK did not show tool progress')
+            time.sleep(.05)
+        weather = mcp.call('Paris')
+        (tmp / 'weather').write_text(weather, encoding='utf-8')
+        tool_result = dict(**tool, subtype='result', result=dict(status='success', call=call,
+                           outputs=[dict(text=weather)], display=True))
+        self.wfile.write(json.dumps(tool_result).encode() + b'\n')
         first = json.dumps(dict(type='stream', token='Café 🐝'), ensure_ascii=False).encode()
         split = first.index('🐝'.encode()) + 2
         self.wfile.write(first[:split])
@@ -192,6 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         sent = add(current, data['id'], 'user', data['inputs'])
         current['messages'][-1]['files'] = saved
         add(current, sent, 'assistant', answer)
+        current['messages'][-1]['updates'][:0] = [start, tool_result]
         self.wfile.write(json.dumps(dict(type='finalAnswer', text=answer, interrupted=False),
                                     ensure_ascii=False).encode() + b'\n')
         self.wfile.write(b'{"type":"status","status":"finished"}\n')
@@ -199,7 +228,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+mcp = mcp_fixture.start()
 origin = 'http://127.0.0.1:' + str(httpd.server_port)
 (tmp / 'nonce').write_text(nonce)
 (tmp / 'url').write_text(origin + prefix)
-httpd.serve_forever()
+try:
+    httpd.serve_forever()
+finally:
+    mcp.close()

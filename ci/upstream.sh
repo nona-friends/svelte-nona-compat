@@ -16,12 +16,18 @@ export OPENAI_BASE_URL=http://127.0.0.1:8788/v1 OPENAI_API_KEY=local-test-only
 export MODELS='[{"id":"HuggingFaceTB/SmolLM2-135M-Instruct","parameters":{"max_tokens":48}}]'
 export COOKIE_NAME=hf-chat COOKIE_SECURE=false COOKIE_SAMESITE=lax
 export ADMIN_CLI_LOGIN=false OPENID_CLIENT_ID='' ENABLE_CONFIG_MANAGER=false
-export MCP_SERVERS='[]' LLM_ROUTER_ROUTES_PATH='' LLM_ROUTER_ARCH_BASE_URL='' LLM_SUMMARIZATION=false
+export LLM_ROUTER_ROUTES_PATH='' LLM_ROUTER_ARCH_BASE_URL='' LLM_SUMMARIZATION=false
+# The disposable server is reachable only in this job. Its synthetic header
+# must stay in server config when the desktop selects the tool by name.
+export MCP_ALLOW_INSECURE_URLS=true
+export MCP_SERVERS='[{"name":"Weather","url":"http://127.0.0.1:8791/mcp","headers":{"X-Fixture-Auth":"local-only"}}]'
+export TASK_MODEL='HuggingFaceTB/SmolLM2-135M-Instruct'
 export TOKENIZERS_PARALLELISM=false HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1
 export LANG=C.UTF-8 GDK_BACKEND=x11 GSK_RENDERER=cairo
 
 model=''
 server=''
+mcp=''
 cleanup() {
   local result=$?
   if (( result )); then
@@ -29,11 +35,11 @@ cleanup() {
     if [[ -s "$dir/server.log" ]]; then
       grep -Eo 'Listening on|[[:alnum:]_]+Error|EADDRINUSE|ECONNREFUSED|ETIMEDOUT|ERR_[A-Z_]+' "$dir/server.log" | tail -15 || true
     fi
-    for file in "$dir/model.log" "$dir/first.log" "$dir/second.log"; do
+    for file in "$dir/model.log" "$dir/first.log" "$dir/second.log" "$dir/mcp.log" "$dir/tools.log"; do
       if [[ -f "$file" ]]; then tail -25 "$file"; fi
     done
   fi
-  for process in "$server" "$model"; do
+  for process in "$server" "$model" "$mcp"; do
     if [[ -n "$process" ]]; then
       kill "$process" 2>/dev/null || true
       wait "$process" 2>/dev/null || true
@@ -54,12 +60,20 @@ ready() {
 
 python3 -B -u ci/inference.py "$dir" >"$dir/model.log" 2>&1 &
 model=$!
+python3 -B -u ci/mcp_fixture.py "$dir" >"$dir/mcp.log" 2>&1 &
+mcp=$!
+timeout 10 bash -c 'until grep -Fq "READY MCP" "$1"; do kill -0 "$2" || exit 1; sleep .1; done' _ "$dir/mcp.log" "$mcp"
 ready "$OPENAI_BASE_URL/models" "$model" 240
 export NODE_ENV=production
 (cd out/chat-ui && npm run build)
 (cd out/chat-ui && exec node server.js) >"$dir/server.log" 2>&1 &
 server=$!
 ready "$PUBLIC_ORIGIN/api/v2/models" "$server" 90
-timeout -k 5 150 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/live-gtk.sh
+timeout -k 5 240 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1024x24 -nolisten tcp' bash ci/live-gtk.sh
+kill -0 "$mcp"
+grep -Fq 'PASS upstream MCP tools/call' "$dir/mcp.log"
+test ! -e "$dir/weather.duplicate"
+grep -Fq 'PASS tool provider round tool_calls' "$dir/model.log"
+grep -Fq 'PASS tool provider round stop' "$dir/model.log"
 kill -0 "$server"
 kill -0 "$model"

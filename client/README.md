@@ -40,6 +40,28 @@ Use **Remove last** or **Attach file** to change the set for the new branch.
 An assistant retry uses the original question and leaves unsent files alone.
 Editing is disabled when the saved attachment references are incompatible.
 
+### Tools
+
+In a writable conversation choose **Load tools**. The client reads model
+support and account preferences, then lists eligible servers configured by
+the Chat UI deployment. **Next server** shows the next choice. Review the
+displayed server before choosing **Enable tool**. The deployment can now
+send information from the chat to that service. **Disable tool** removes
+the server for subsequent turns. Changing chats, reconnecting, reloading
+the list or closing the client resets the selection.
+
+The client sends base server names. The deployment keeps its configured
+headers and controls actual tool execution. The client does not connect
+to the displayed MCP URL. OAuth, manual server registration and browser
+local storage import remain open. Read-only sessions cannot enable tools.
+
+The transcript shows tool call progress, completion and failure. Choose
+**Tool details** to reveal short text results and errors, then **Hide details**
+to collapse them. The view retains up to 24 calls per reply. It omits raw
+arguments and restricts previews to two visible text outputs per call.
+Treat these previews as sensitive. Filtering common credential patterns
+cannot guarantee that arbitrary tool output is safe to share.
+
 ### Sessions and limits
 
 Guest access depends on the deployment. For an existing session, supply
@@ -54,7 +76,7 @@ The synthetic test server keeps the same guest history for both launches.
 The [API layer](api.js) uses the pinned deployment's SuperJSON and JSONL
 formats. Metadata and requests have an 8 MiB limit, streams have a 32 MiB
 limit and operations time out after two minutes. Full sign-in, rich content,
-file downloads, tools and full-text message search are still open.
+file downloads, custom tool servers and full-text message search are still open.
 Use `--trace` only with synthetic data. It logs visible text and ignores
 credentials. The local test endpoint is reserved for the CI fixture.
 

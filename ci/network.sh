@@ -5,6 +5,8 @@ launch live --server "$base"
 click 'Connect'
 expect 'Field notes'
 expect 'Coastal path'
+click 'Load tools'
+expect 'Tools are unavailable for this model.'
 click 'Previous'
 expect 'Forest path'
 expect 'Observatory'
@@ -35,19 +37,37 @@ expect 'Yesterday at the lighthouse'
 click 'Older chat'
 expect 'To send (1) · note.txt'
 printf 'Changed after selection' >"$tmp/note.txt"
+click 'Load tools'
+expect '1 / 1 · weather'
+click 'Enable tool'
+expect 'Enabled for this conversation · weather'
 input 'Hello server' 'Message'
 click 'Send message'
+expect 'Tool · weather · 1 / 2'
+touch "$tmp/progress-visible"
 expect 'Café 🐝'
 expect 'Generating'
+expect 'Tool · weather · completed'
 touch "$tmp/stream-visible"
 expect 'Reply received'
 expect "Café 🐝 from $nonce"
 expect 'Attachment · note.txt'
 grep -Fq 'PASS attachment snapshot' "$log/fixture.log"
+grep -Fq 'PASS MCP initialize, notifications/initialized, tools/list, tools/call' "$log/fixture.log"
+weather=$(cat "$tmp/weather")
+if grep -Fq "$weather" "$events"; then exit 1; fi
+click 'Tool details'
+expect "Result · $weather"
+capture tool
+click 'Hide details'
+expect 'Tool details'
+click 'Disable tool'
+expect 'All tool servers disabled'
 capture reply
 input 'Fail here' 'Message'
 click 'Send message'
 expect 'Chat UI HTTP 503'
+grep -Fq 'PASS tools disabled on next turn' "$log/fixture.log"
 expect 'Refresh before retrying'
 expect "Café 🐝 from $nonce"
 click 'Refresh'
@@ -126,6 +146,11 @@ wait_for_text "Second reply $nonce"
 press_at 484 535
 press_at 98 579
 wait_for_text "Café 🐝 from $nonce"
+grep -Fq 'Tool · weather · completed' "$log/copied.txt"
+if grep -Fq "$weather" "$log/copied.txt"; then exit 1; fi
+press_at 855 277
+wait_for_text "Result · $weather"
+test "$(grep -Fc 'PASS MCP initialize' "$log/fixture.log")" = 1
 capture history
 grep -Fq 'PASS supplied session on restart' "$log/fixture.log"
 close_client

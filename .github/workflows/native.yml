@@ -26,6 +26,7 @@ jobs:
           npm run prepare:client
           npm test
           npm run test:consumer
+          python3 -B ci/test_tools.py
           test -s out/client.js
       - uses: actions/checkout@v4
         with:
