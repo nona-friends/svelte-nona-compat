@@ -10,6 +10,9 @@
   import { choices, downloadWriter } from './files.js'
   import HistoryRow from './history-row.svelte'
   import { historyPage, historyDetail, historyTitle, rowsPerPage } from './history.js'
+  import ModelCard from './ModelCard.svelte'
+  import { turnEnded } from './model-api.js'
+  import { capabilities, cardsPerPage, checkMissingModel, modelDescription, modelName, modelPage, providerLabel } from './models-view.js'
 
   let { endpoint = '', credentials = {}, testSession = false, chooseFile, chooseFolder } = $props()
   let server = $state(endpoint)
@@ -83,6 +86,26 @@
   let uncertainDelete = $state(false)
   let tokenSession = $derived(!!credentials.token)
   let current = $derived(conversation?.id)
+  let modelsOpen = $state(false)
+  let modelQuery = $state('')
+  let modelOffset = $state(0)
+  let modelView = $derived(modelPage(models, modelQuery, modelOffset))
+  let chosen = $derived(models[model]?.id)
+  let detail = $state.raw(null)
+  let replacement = $state.raw(null)
+  let modelCheck = $state.raw(null)
+  let changingModel = $state(false)
+  let unconfirmedModel = $state(false)
+  let choosingDefault = $state(false)
+  let unconfirmedDefault = $state(false)
+  let unavailable = $derived(!!conversation && modelCheck?.id === conversation.model && modelCheck.unavailable === true)
+  let unknownModel = $derived(!!conversation && modelCheck?.id === conversation.model && modelCheck.unavailable === false)
+  let blockedModel = $derived(unavailable || unknownModel || unconfirmedModel)
+  let canReplace = $derived(!!detail && unavailable && !readOnly && turnEnded(conversation) && !waiting && !generating && !navigating)
+  let modelHint = $derived(unconfirmedModel ? 'Model change unconfirmed · Refresh this chat.' :
+    unavailable ? 'Model unavailable · ' + caption(conversation?.model) + (readOnly ? '' :
+      !turnEnded(conversation) ? ' · Refresh after the turn ends.' : modelsOpen ? '' : ' · Open Models to choose a replacement.') :
+    unknownModel ? 'Could not verify this model. Reload Models to check availability.' : '')
   let downloads = $state.raw([])
   let selectedFile = $state(0)
   let download = $derived(downloads[selectedFile])
@@ -162,16 +185,124 @@
   }
 
   function currentModel() {
-    const found = models.find(m => m.id === conversation?.model)
+    const found = models.find(m => m.id === conversation?.model) ??
+      (modelCheck?.id === conversation?.model ? modelCheck?.detail : undefined)
     const overrides = savedSettings?.multimodalOverrides
     return found && overrides && Object.hasOwn(overrides, found.id) ?
       { ...found, multimodal: overrides[found.id] } : found
   }
   function applySettings(next) {
     savedSettings = next
-    model = Math.max(0, models.findIndex(m => m.id === next.activeModel))
+    model = models.findIndex(m => m.id === next.activeModel)
+    unconfirmedDefault = false
     if (!supportsTools(currentModel(), next.toolsOverrides)) resetTools()
   }
+
+  async function readConversation(id, signal, active) {
+    const chat = await session.get(id, signal)
+    if (active() && !tokenSession) {
+      const check = await checkMissingModel(session, models, chat, signal)
+      if (active()) modelCheck = check
+    }
+    return chat
+  }
+
+  function modelList() {
+    detail = null
+    status = 'Models loaded'
+  }
+  function reloadModels() {
+    if (navigating || !connected || replacement) return
+    if (!modelsOpen) {
+      modelQuery = ''
+      modelOffset = 0
+      modelsOpen = true
+    }
+    detail = null
+    run('Loading models…', async (signal, active) => {
+      const rows = await session.models(signal)
+      if (!active()) return
+      const check = await checkMissingModel(session, rows, conversation, signal)
+      if (!active()) return
+      let profile = null
+      if (!tokenSession) {
+        try { profile = await session.settings(signal) }
+        catch (error) { if (unconfirmedDefault) throw error }
+      }
+      if (!active()) return
+      // Keep a temporary Next model choice by ID, even if the server has
+      // reordered its catalog. Never slide into a replacement by index.
+      const previous = chosen
+      const temporary = !unconfirmedDefault && previous && previous !== savedSettings?.activeModel
+      models = rows
+      modelCheck = check
+      if (profile) applySettings(profile)
+      if (temporary || !profile) model = rows.findIndex(row => row.id === previous)
+      if (!supportsTools(currentModel(), savedSettings?.toolsOverrides)) resetTools()
+      modelOffset = modelView.first
+      status = 'Models loaded'
+    })
+  }
+  function closeModels() {
+    modelsOpen = false
+    modelQuery = ''
+    detail = null
+    status = modelHint || (unconfirmedDefault ? 'Default model unconfirmed. Reload settings.' : 'Closed models')
+  }
+  function inspectModel(item) {
+    if (busy || !models.includes(item)) return
+    run('Loading model details…', async (signal, active) => {
+      const data = await session.modelDetails(item.id, signal)
+      if (!active()) return
+      detail = { ...item, ...data }
+      status = 'Model details loaded'
+    })
+  }
+  function chooseModel() {
+    if (busy || tokenSession || !detail || replacement) return
+    const id = detail.id
+    choosingDefault = true
+    unconfirmedDefault = true
+    run('Saving the default model…', async (signal, active) => {
+      const settings = await session.subscribeModel(id, signal)
+      if (!active()) return
+      applySettings(settings)
+      closeModels()
+      status = 'Model selected · ' + caption(id)
+    })
+  }
+  function askReplacement() {
+    if (!canReplace || replacement) return
+    replacement = { chat: conversation, model: detail.id }
+    status = 'Only this conversation will change. Your default for new chats stays the same.'
+  }
+  function keepModel() {
+    replacement = null
+    status = 'Replacement cancelled'
+  }
+  function replaceModel() {
+    if (!canReplace || !replacement || replacement.chat !== conversation || detail.id !== replacement.model) return
+    const { chat, model: id } = replacement
+    replacement = null
+    changingModel = true
+    unconfirmedModel = true
+    run('Changing the conversation model…', async (signal, active) => {
+      const saved = await session.replaceModel(chat, id, signal)
+      if (!active()) return
+      // The server backfills the producer on older replies. Use its verified
+      // messages and the original branch selection, without sending a draft.
+      const composer = { draft, files, offset }
+      show(saved, position)
+      draft = composer.draft
+      files = composer.files
+      offset = Math.min(composer.offset, last)
+      modelCheck = null
+      history = history.map(row => row.id === saved.id ? { ...row, model: saved.model, modelId: saved.model } : row)
+      closeModels()
+      status = 'Conversation model replaced · ' + caption(saved.model)
+    })
+  }
+
   async function loadProviders(signal, active) {
     providers = []
     if (!huggingChat || !target || selectedModel.isRouter) return
@@ -199,7 +330,7 @@
       form = next
       changes = {}
       const activeIndex = models.findIndex(m => m.id === next.activeModel)
-      settingIndex = activeIndex < 0 ? model : activeIndex
+      settingIndex = activeIndex < 0 ? Math.max(0, model) : activeIndex
       applySettings(next)
       settingsOpen = true
       await loadProviders(signal, active)
@@ -252,9 +383,10 @@
       const who = m.from === 'user' ? 'You' : m.from === 'assistant' ? 'Assistant' : m.from
       const list = Array.isArray(m.files) ? m.files.slice(0, 100) : []
       const calls = m.from === 'assistant' ? formatTools(m.updates, detailed) : ''
+      const producer = m.from === 'assistant' ? caption(m.routerMetadata?.model) : ''
       return who + '\n' + String(m.content ?? '') +
         list.map(f => '\nAttachment · ' + (caption(f?.name) || 'File')).join('') +
-        (calls ? '\n' + calls : '')
+        (calls ? '\n' + calls : '') + (producer ? '\nProduced by · ' + producer : '')
     }).join('\n\n')
     return body
   }
@@ -268,8 +400,12 @@
     clearTimeout(previous.timeout)
     previous.controller.abort()
     busy = false
-    status = deleting ? 'Deletion interrupted. Refresh history to check the server.' :
+    status = changingModel ? 'Model change interrupted. Refresh this chat to check.' :
+      choosingDefault ? 'Default model unconfirmed. Reload models to check.' :
+      deleting ? 'Deletion interrupted. Refresh history to check the server.' :
       settingsOpen ? 'Operation interrupted. Reload settings to check what was saved.' : reason
+    changingModel = false
+    choosingDefault = false
     deleting = false
   }
   $effect(() => () => stop('Closed'))
@@ -313,15 +449,19 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = ['CHAT_SETTINGS', 'CHAT_DOWNLOAD', 'PRIVATE_FILE'].includes(error.code) ? error.message
+      status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE'].includes(error.code) ? error.message
         : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.'
           : error.status === 403 ? ' · Access denied.' : error.status === 429 ? ' · Rate limit reached.' : '')
         : 'Request failed. Check the server address, connection and Chat UI version.'
-      if (deleting) status += ' Refresh history to check the server.'
+      if (changingModel) status += ' Refresh this chat to check the model.'
+      else if (choosingDefault) status += ' Reload models to check the default.'
+      else if (deleting) status += ' Refresh history to check the server.'
       else if (stale && !historyOpen) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
     } finally {
       clearTimeout(task.timeout)
       if (active()) {
+        changingModel = false
+        choosingDefault = false
         deleting = false
         generation = null
         request = null
@@ -340,6 +480,8 @@
       connected = false
       history = []
       models = []
+      modelCheck = null
+      unconfirmedDefault = false
       more = false
       page = 0
       title = ''
@@ -388,6 +530,7 @@
     }
     liveTools = []
     conversation = next
+    unconfirmedModel = false
     stale = false
     path = chain
     cursor = index
@@ -472,7 +615,7 @@
     if (busy || confirmation || !historyRows?.includes(row)) return
     const index = historyRows.indexOf(row)
     run('Loading conversation…', async (signal, active) => {
-      const chat = await session.get(row.id, signal)
+      const chat = await readConversation(row.id, signal, active)
       if (!active()) return
       closeHistory()
       title = ''
@@ -549,6 +692,8 @@
         catch { /* Older servers may not expose a complete settings document. */ }
       }
       if (!active()) return
+      const check = tokenSession ? null : await checkMissingModel(client, available, chat, signal)
+      if (!active()) return
       if (client === session) remember()
       else clearDrafts()
       conversation = null
@@ -560,7 +705,9 @@
       more = listing.hasMore
       page = 0
       savedSettings = profile
-      model = Math.max(0, available.findIndex(m => m.id === profile?.activeModel))
+      model = profile ? available.findIndex(m => m.id === profile.activeModel) : 0
+      modelCheck = check
+      unconfirmedDefault = false
       models = available
       filter = ''
       title = ''
@@ -574,7 +721,7 @@
       const result = await session.search(query, signal)
       if (!active()) return
       const first = result.conversations[0]
-      const chat = first ? await session.get(first.id, signal) : null
+      const chat = first ? await readConversation(first.id, signal, active) : null
       if (!active()) return
       show(chat, first ? 0 : -1)
       filter = query
@@ -634,7 +781,7 @@
         hasMore = result.hasMore
         index = direction < 0 ? list.length - 1 : 0
       }
-      const chat = await session.get(list[index].id, signal)
+      const chat = await readConversation(list[index].id, signal, active)
       if (!active()) return
       show(chat, index)
       history = list
@@ -659,22 +806,29 @@
     generating = ''
   }
 
-  function start() {
+  function start(id) {
+    if (navigating || tokenSession || unconfirmedDefault || !models.some(m => m.id === id)) return
     run('Creating conversation…', async (signal, active) => {
-      const created = await session.create(models[model].id, signal, savedSettings)
+      const created = await session.create(id, signal, savedSettings)
       if (!active()) return
-      // The insert can move the previous last item onto page two.
-      const first = await session.list(0, signal)
+      // A failed list refresh cannot undo an acknowledged creation.
+      let first
+      try { first = await session.list(0, signal) } catch {}
       if (!active()) return
+      const check = await checkMissingModel(session, models, created, signal)
+      if (!active()) return
+      if (modelsOpen) closeModels()
+      modelCheck = check
       filter = ''
       title = ''
       page = 0
-      more = first.hasMore
-      history = first.conversations
+      more = first?.hasMore ?? false
+      history = first?.conversations ?? []
       const index = history.findIndex(item => item.id === created.id)
       if (index < 0) history = [created, ...history]
       show(created, Math.max(0, index))
-      status = 'Conversation created'
+      status = created.model !== id ? 'Server created the conversation with ' + caption(created.model)
+        : first ? 'Conversation created' : 'Conversation created. Open History to refresh the list.'
     })
   }
 
@@ -760,7 +914,7 @@
 
   function send(retryAssistant = false) {
     const inputs = retryAssistant ? undefined : (edit ?? draft)
-    if ((!retryAssistant && !inputs.trim()) || !conversation || readOnly || busy || generating || waiting) return
+    if ((!retryAssistant && !inputs.trim()) || !conversation || readOnly || blockedModel || busy || generating || waiting) return
     const retry = retryAssistant || editing
     if (!retryAssistant && !fitsModel(attachments, currentModel())) {
       status = 'Remove unsupported images before sending to this model.'
@@ -829,7 +983,7 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen}>
+  <div class="workspace" hidden={settingsOpen || filesOpen || historyOpen || modelsOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -852,19 +1006,21 @@
     <button class="compact" onclick={() => search(title.trim())} disabled={navigating || !connected || !title.trim()}>Find title</button>
     <button class="compact" onclick={() => search('')} disabled={navigating || !connected}>All chats</button>
     <button class="compact" onclick={rename} disabled={navigating || !conversation || readOnly || !title.trim()}>Rename</button>
-    <button class="compact" onclick={branchAction} disabled={busy || !conversation || readOnly || !canBranch || ((waiting || !!generating) && !editing)}>
+    <button class="compact" onclick={branchAction} disabled={busy || !conversation || readOnly || !canBranch || ((blockedModel || waiting || !!generating) && !editing)}>
       {editing ? 'Cancel edit' : message.from === 'assistant' ? 'Retry reply' : 'Edit turn'}
     </button>
   </section>
   <section>
     <p class="heading">{caption(conversation?.title) || (conversation ? 'New conversation' : 'Chat UI')}</p>
+    <button class="compact" onclick={reloadModels} disabled={!connected || navigating}>Models</button>
     <button class="compact" onclick={openHistory} disabled={!connected || navigating}>History</button>
     <button class="compact" onclick={openFiles} disabled={!connected || navigating}>Files</button>
   </section>
-  <p class="hint">{attachments.length ? 'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
-    : caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.'}</p>
+  <p class="hint">{(modelHint ? modelHint + '   ' : '') + (attachments.length ?
+    'To send (' + attachments.length + ') · ' + uploadOrder.map(f => f.name).join(' · ')
+    : modelHint ? '' : caption(conversation?.model) || 'Connect to a Chat UI deployment to load your conversations.')}</p>
   <section>
-    <button class="compact" onclick={discoverTools} disabled={navigating || readOnly || !conversation}>
+    <button class="compact" onclick={discoverTools} disabled={navigating || readOnly || blockedModel || !conversation}>
       {tools.length ? 'Reload tools' : 'Load tools'}
     </button>
     <button class="compact" onclick={cycleTool} disabled={busy || tools.length < 2}>Next server</button>
@@ -888,12 +1044,70 @@
   <textarea aria-label="Message" value={edit ?? draft} disabled={busy || !conversation || readOnly}
     oninput={e => { if (editing) edit = e.target.value; else draft = e.target.value }}></textarea>
   <section>
-    <button onclick={() => send()} disabled={busy || waiting || !conversation || readOnly || !!generating || !(edit ?? draft).trim()}>{editing ? 'Send as branch' : 'Send message'}</button>
-    <button class="compact" onclick={() => model = (model + 1) % models.length} disabled={busy || models.length < 2}>Next model</button>
-    <button class="compact" onclick={start} disabled={navigating || !models.length}>New chat</button>
-    <p class="hint">{credentials.token ? 'Read-only token session' : (caption(models[model]?.id) || 'No model selected')}</p>
+    <button onclick={() => send()} disabled={busy || waiting || blockedModel || !conversation || readOnly || !!generating || !(edit ?? draft).trim()}>{editing ? 'Send as branch' : 'Send message'}</button>
+    <button class="compact" onclick={() => model = (model + 1) % models.length}
+      disabled={busy || tokenSession || unconfirmedDefault || !models.length || (models.length === 1 && !!chosen)}>Next model</button>
+    <button class="compact" onclick={() => start(chosen)} disabled={navigating || tokenSession || unconfirmedDefault || !chosen}>New chat</button>
+    <p class="hint">{tokenSession ? 'Read-only token session' : unconfirmedDefault ? 'Reload models to check the default' :
+      (caption(chosen) || 'No model selected')}</p>
     <button class="compact" onclick={preferences} disabled={!connected || navigating || !!credentials.token}>Settings</button>
   </section>
+  </div>
+  <div class="workspace" hidden={!modelsOpen}>
+    <section class="toolbar">
+      <p class="heading">Model directory</p>
+      <button disabled={busy || !!replacement} onclick={reloadModels}>Reload models</button>
+      <button disabled={busy || !detail || !!replacement} onclick={modelList}>Back to list</button>
+      <button disabled={!!replacement} onclick={busy ? cancel : closeModels}>{busy ? 'Cancel' : 'Back to chat'}</button>
+    </section>
+    <p class="hint">{status}</p>
+    <div hidden={!!detail}>
+      <section>
+        <p>Search models by name or ID</p>
+        <input aria-label="Search models" value={modelQuery} disabled={busy}
+          oninput={e => { modelQuery = e.target.value; modelOffset = 0 }} />
+      </section>
+      <section>
+        <p>{modelView.summary}</p>
+        <button disabled={busy || !modelView.first}
+          onclick={() => modelOffset = modelView.first - cardsPerPage}>Previous page</button>
+        <button disabled={busy || modelView.first >= modelView.last}
+          onclick={() => modelOffset = modelView.first + cardsPerPage}>Next page</button>
+      </section>
+      <ModelCard item={modelView.items[0]} number="1" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
+      <ModelCard item={modelView.items[1]} number="2" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
+      <ModelCard item={modelView.items[2]} number="3" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
+      <ModelCard item={modelView.items[3]} number="4" {chosen} {busy} current={conversation?.model} settings={savedSettings} inspect={inspectModel} />
+      <p class="hint">{tokenSession ? 'Read-only token session' : modelHint ||
+        'Open a model to check its providers, start a chat or save a new default.'}</p>
+    </div>
+    <div class="workspace" hidden={!detail || !!replacement}>
+      <p class="heading">{modelName(detail)}</p>
+      <p>{caption(detail?.id)}</p>
+      <p class="hint">{capabilities(detail, savedSettings)}</p>
+      <p class="hint">{providerLabel(detail, savedSettings) +
+        (detail && detail.id === savedSettings?.activeModel ? '    Profile default' : '')}</p>
+      <section>
+        <button disabled={busy || tokenSession || !detail} onclick={chooseModel}>Choose model</button>
+        <button disabled={busy || tokenSession || unconfirmedDefault || !detail} onclick={() => start(detail.id)}>Start chat</button>
+        <button disabled={!canReplace} onclick={askReplacement}>Replace model</button>
+      </section>
+      <p class="hint">{tokenSession ? 'Read-only token session' :
+        'Choose model saves your profile default. Start chat uses this model for one new conversation.'}</p>
+      <p class="hint">{modelHint || 'Replacement is available only when the current conversation model is unavailable.'}</p>
+      <textarea readonly aria-label="Model details" value={modelDescription(detail, savedSettings)}></textarea>
+    </div>
+    <div hidden={!replacement}>
+      <p class="heading">Replace this conversation’s model?</p>
+      <p>{historyTitle(replacement?.chat) + '   ·   ' + (replacement?.chat.id ?? '')}</p>
+      <p>{'Current model · ' + caption(replacement?.chat.model)}</p>
+      <p>{'Replacement · ' + caption(replacement?.model)}</p>
+      <p class="hint">Earlier replies keep their original model. Future messages will use the replacement.</p>
+      <section>
+        <button onclick={keepModel}>Keep model</button>
+        <button disabled={!canReplace} onclick={replaceModel}>Confirm change</button>
+      </section>
+    </div>
   </div>
   <div class="workspace" hidden={!historyOpen}>
     <section class="toolbar">

@@ -122,20 +122,6 @@ export function settingsApi(request, unpack, readOnly) {
       huggingChat = config.PUBLIC_APP_ASSETS === 'huggingchat'
       return huggingChat
     },
-    async providers(id, signal) {
-      if (!label(id)) reject('Invalid model ID.')
-      const parts = id.split('/')
-      if (parts.length > 2 || parts.some(s => !s || s === '.' || s === '..' || s.includes('\\'))) {
-        reject('Invalid model ID.')
-      }
-      const path = parts.map(part => encodeURIComponent(part)).join('/')
-      const detail = unpack(await request('/api/v2/models/' + path, signal))
-      const list = detail.providers ?? []
-      if (detail.id !== id || !Array.isArray(list) || !list.every(item => label(item?.provider))) {
-        reject('Invalid model providers.')
-      }
-      return Array.from(new Set(list.map(item => item.provider)))
-    },
     async settings(signal) {
       if (busy) reject('A settings request is in progress.')
       busy = true

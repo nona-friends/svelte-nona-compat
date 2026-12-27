@@ -6,6 +6,14 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+Open [Models](client/README.md#model-directory) to find a model, inspect
+providers and capabilities or start a single conversation. You can save
+a default for future chats and separately replace a retired model in an
+existing conversation. The [GTK test](ci/models.sh) checks both changes,
+server refusals, draft retention and the original reply's model after restart.
+
+![Model directory with two models from a local Chat UI test service](docs/model-list.png)
+
 Open [History](client/README.md#conversation-history) to search all pages by
 title. The timestamp and ID distinguish conversations with identical names.
 The [GTK test](ci/history.sh) checks overlapping pages, draft restoration,

@@ -26,6 +26,32 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Model directory
+
+Choose **Models** and enter words from the model name or ID. Search ignores
+case and splits on punctuation. **Previous page** and **Next page** move
+between sets of four cards. **Current chat** marks the conversation's model.
+**New chats** marks the selection in the composer, which may be temporary.
+Choose **Details** to inspect the model ID, capabilities, provider list,
+published links and selected generation parameters. The indicators account
+for saved profile overrides. Actual availability depends on the deployment.
+
+* **Choose model** updates the profile default through the server's
+  subscription route and verifies the saved setting. The current conversation
+  keeps its model. Use **Reload models** if the save was interrupted.
+* **Start chat** creates a conversation with this model and its applicable
+  system prompt. The profile default stays unchanged.
+* **Replace model** applies only to an editable conversation whose former
+  model is missing from the catalog and returns HTTP 404. Finish any pending
+  turn first. Check the conversation ID and both model IDs. **Keep model**
+  cancels without a write. **Confirm change** rechecks the server, updates
+  that chat and reads it back. Older replies show **Produced by** when
+  the server supplies the model. The draft and attachments remain local.
+  After a connection error, return to the chat and choose **Refresh**.
+
+Token sessions are read-only. The client uses the Chat UI deployment for
+all model requests. It does not install models or contact providers directly.
+
 ### Conversation history
 
 Choose **History** to retrieve the conversation index from the current

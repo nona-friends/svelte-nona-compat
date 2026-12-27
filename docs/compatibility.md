@@ -28,6 +28,18 @@ branches. These flows are partial. The table records the original baseline.
 Live account access, upstream deployment, model inference and the other user
 flows still need independent evidence.
 
+**Model directory, partial.** The [GTK scenario](../ci/models.sh) searches
+six models, pages through [cards](model-list.png), inspects provider and
+capability data, changes the profile default and separately replaces an
+unavailable model. A disposable server account retains the replacement
+and previous reply's producer after restart. The test checks two 503s,
+confirmation cancellation, retained drafts and a one-off conversation
+with another model. [API tests](../client/model-api.test.mjs) cover
+read-only sessions, unconfirmed writes, changed conversations and parked
+turns. The [hosted scenario](../ci/live-gtk.sh) needs independent evidence
+on upstream Chat UI with MongoDB. Complete provider routing, model examples
+and replacement on a real deployment remain open.
+
 **History and removal, partial.** The [history scenario](../ci/history.sh)
 reads two overlapping pages, distinguishes [equal titles](history-list.png)
 by ID, restores a draft and tests [single](history-confirm.png) and bulk

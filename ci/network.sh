@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == models ]]; then
+  source ci/models.sh
+  return
+fi
 if [[ ${SCENARIO:-all} == history ]]; then
   source ci/history.sh
   return
@@ -169,4 +173,5 @@ close_client
 unset NONA_CHAT_COOKIE
 if [[ ${SCENARIO:-all} == all ]]; then source ci/downloads.sh; fi
 if [[ ${SCENARIO:-all} == all ]]; then source ci/history.sh; fi
+if [[ ${SCENARIO:-all} == all ]]; then source ci/models.sh; fi
 source ci/settings.sh

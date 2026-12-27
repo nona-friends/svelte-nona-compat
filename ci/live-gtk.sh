@@ -22,13 +22,41 @@ cleanup() {
 }
 trap cleanup EXIT
 timeout 8 bash -c 'until xdotool get_desktop >/dev/null 2>&1; do sleep .05; done'
-# Use a new unprivileged guest in this empty local DB. Reuse its cookie only
-# for this test's two processes. Neither client runs with --trace.
+# Use a new unprivileged guest in this empty local DB. Only this test's
+# clients and independent API readers share its cookie. Never use --trace.
 unset NONA_CHAT_TOKEN
 export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
 export PROMPT='Name three colors and explain them in one sentence.'
 
 base=http://127.0.0.1:5199
+select_model() {
+  local stage=$1 row=$2 provider=$3 details
+  # The directory and its cards load asynchronously. Retry only navigation
+  # and inspect the actual read-only GTK text view before a single write.
+  for _ in {1..18}; do
+    kill -0 "$pid"
+    press_at 590 219
+    sleep .2
+    press_at 834 "$row"
+    sleep .2
+    printf '%s' '__empty_selection__' | xclip -selection clipboard -in
+    press_at 240 420
+    xdotool key --clearmodifiers ctrl+a ctrl+c
+    sleep .1
+    details=$(timeout 2 xclip -selection clipboard -out)
+    if grep -Fxq "Providers · $provider" <<<"$details"; then
+      if [[ $stage == cpu ]]; then grep -Fxq 'max_tokens · 48' <<<"$details"; fi
+      scrot -o "$dir/model-$stage.png"
+      press_at 98 257
+      python3 -B ci/check_models.py "$stage"
+      sleep .3
+      return
+    fi
+  done
+  echo "Model details missing from the GTK directory ($stage)" >&2
+  return 1
+}
+
 copy_final() {
   for _ in {1..40}; do
     kill -0 "$pid"
@@ -49,6 +77,14 @@ PY
   echo "Missing generated text in GTK on $1" >&2
   return 1
 }
+
+# The first catalog item is also the fresh profile's default. Change it
+# twice so a missing subscribe request cannot pass either readback.
+python3 -B ci/check_models.py catalog
+open_client "$base" "$dir/models.log"
+select_model weather 329 fixture
+select_model cpu 225 cpu
+close_client
 
 open_client "$base" "$dir/first.log"
 # The button stays disabled while the model catalog is loading. Verify

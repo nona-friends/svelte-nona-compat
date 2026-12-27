@@ -3,6 +3,7 @@ import { fileParts } from './attachments.js'
 import { serverCatalog, toolSelection } from './tools.js'
 import { preprompt, settingsApi } from './settings.js'
 import { downloadsApi } from './downloads.js'
+import { modelApi } from './model-api.js'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -357,9 +358,16 @@ export function createClient(base, options = {}) {
     }
   }
 
+  async function get(id, signal) {
+    requireShape(typeof id === 'string' && (objectId.test(id) || shareId.test(id)), 'Invalid Chat UI ID')
+    return conversation(unpack(await request('/api/v2/conversations/' + id, signal)), id)
+  }
+  const profile = settingsApi(request, unpack, !!token)
   return {
-    ...settingsApi(request, unpack, !!token),
+    ...profile,
+    ...modelApi(request, unpack, !!token, objectId, get, profile.settings),
     ...downloadsApi(request, objectId, shareId, !!token),
+    get,
     list(page = 0, signal) {
       return historyPage(page, signal)
     },
@@ -400,15 +408,6 @@ export function createClient(base, options = {}) {
       // tolerate a successful PATCH with no representation, without retrying.
       if (response !== undefined) requireShape(unpack(response).success === true)
       return saved
-    },
-    async get(id, signal) {
-      requireShape(typeof id === 'string' && (objectId.test(id) || shareId.test(id)), 'Invalid Chat UI ID')
-      return conversation(unpack(await request('/api/v2/conversations/' + id, signal)), id)
-    },
-    async models(signal) {
-      const models = unpack(await request('/api/v2/models', signal))
-      requireShape(Array.isArray(models) && models.every(model => model && typeof model.id === 'string'))
-      return models
     },
     async servers(signal) {
       // This route returns plain JSON. Keep a private snapshot so only

@@ -44,16 +44,19 @@ def defaults():
 
 download_accounts = {role: role + '=' + nonce for role in ['member', 'admin']}
 history_account = 'history=' + nonce
-profiles = {cookie: defaults() for cookie in [guest, history_account, *download_accounts.values()]}
+models_account = 'models=' + nonce
+profiles = {cookie: defaults() for cookie in [guest, history_account, models_account, *download_accounts.values()]}
 settings_writes = 0
 
 
-def chat(key, name, model):
+def chat(key, name, model, registry=None):
     root = str(uuid.uuid4())
     item = dict(id=key, title=name, model=model, rootMessageId=root, messages=[
         dict(id=root, content="", **{"from":"system"}, children=[], ancestors=[])
     ])
-    chats[key] = item
+    if registry is None:
+        registry = chats
+    registry[key] = item
     return item
 
 
@@ -106,6 +109,28 @@ for index in range(9):
 history_ids = list(history)
 
 
+# A separate disposable profile exercises the catalog without adding any
+# models, settings or history to the original generation fixture.
+retired = 'lab/retired'
+ocean = 'studio/ocean'
+hill = 'team/hill'
+model_chats = {}
+archive_chat = chat('6' * 24, 'Archive model', retired, model_chats)
+old_question = add(archive_chat, archive_chat['rootMessageId'], 'user', 'Which model answered?')
+add(archive_chat, old_question, 'assistant', 'Archive answer ' + nonce)
+catalog = [dict(id=key, name=key, displayName=label, unlisted=False, isRouter=False,
+                supportsTools=key in (models[0], ocean), supportsReasoning=key == hill,
+                supportsArtifacts=key == ocean, multimodal=key == ocean)
+           for key, label in [(models[0], 'Local Base'), (models[1], 'Local Second'),
+                              ('lab/river', 'River Reader'), ('lab/forest', 'Forest Chat'),
+                              (ocean, 'Ocean Writer'), (hill, 'Hill Coder')]]
+
+
+def model_attempt(kind, value):
+    with (tmp / ('model-' + kind)).open('a') as stream:
+        print(value, file=stream)
+
+
 def archive():
     output = io.BytesIO()
     filename = f'file-{ids[0]}-{route_hash[:8]}.txt'
@@ -154,6 +179,41 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         cookie = self.headers.get('Cookie')
         listing = prefix + '/api/v2/conversations'
+        start_models = tmp / 'start-models'
+        issue_models = not cookie and path == listing + '?p=0' and start_models.exists()
+        if issue_models:
+            start_models.unlink()
+            cookie = models_account
+        if cookie == models_account:
+            if path == listing + '?p=0':
+                if issue_models and archive_chat['model'] == ocean:
+                    assert profiles[cookie] == dict(defaults(), activeModel=ocean)
+                    assert archive_chat['messages'][-1]['routerMetadata']['model'] == retired
+                    print('PASS restored model', ocean)
+                rows = [dict(id=r['id'], _id=r['id'], title=r['title'], model=r['model'], modelId=r['model'])
+                        for r in reversed(list(model_chats.values()))]
+                return self.reply(dict(json=dict(conversations=rows, hasMore=False)),
+                                  init=cookie if issue_models else None)
+            if path.startswith(listing):
+                key = path.split('/')[-1]
+                if path == listing + '/' + key and key in model_chats:
+                    return self.reply(dict(json=model_chats[key]))
+                return self.reply({}, 404)
+            model_path = prefix + '/api/v2/models'
+            if path == model_path:
+                return self.reply(dict(json=catalog))
+            if path.startswith(model_path + '/'):
+                for row in catalog:
+                    if path != model_path + '/' + row['id']:
+                        continue
+                    print('PASS model details', row['id'])
+                    label = row['displayName'].split()[0]
+                    return self.reply(dict(json=dict(row, description=label + ' notes ' + nonce,
+                                                     providers=[dict(provider='cpu'), dict(provider='gpu')],
+                                                     parameters=dict(max_tokens=4096, temperature=0.4))))
+                if path == model_path + '/' + retired:
+                    print('PASS unavailable model', retired)
+                return self.reply({}, 404)
         start_history = tmp / 'start-history'
         issue_history = not cookie and path == listing + '?p=0' and start_history.exists()
         if issue_history:
@@ -277,6 +337,28 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(dict(json=dict(success=True)))
 
     def do_PATCH(self):
+        if self.headers.get('Cookie') == models_account:
+            if self.headers.get('Origin') != origin:
+                return self.reply({}, 403)
+            assert self.path == prefix + '/api/v2/conversations/' + archive_chat['id']
+            assert self.headers.get_content_type() == 'application/json'
+            patch = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            model_attempt('replacements', patch.get('model'))
+            assert patch == dict(model=ocean)
+            assert archive_chat['model'] == retired
+            marker = tmp / 'refuse-replace'
+            if marker.exists():
+                marker.unlink()
+                print('PASS refused model replacement')
+                return self.reply({}, 503)
+            # applyConversationSettings backfills the original producer on
+            # preexisting replies, including when the old model is retired.
+            for message in archive_chat['messages']:
+                if message['from'] == 'assistant' and not message.get('routerMetadata', {}).get('model'):
+                    message['routerMetadata'] = dict(route='', model=archive_chat['model'])
+            archive_chat.update(patch)
+            print('PASS replaced model', retired, 'with', ocean)
+            return self.reply(dict(json=dict(success=True)))
         if self.headers.get('Cookie') != guest or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         assert self.path == prefix + '/api/v2/conversations/' + ids[2]
@@ -289,6 +371,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global stream_id, settling, settings_writes
         cookie = self.headers.get('Cookie')
+        if cookie == models_account:
+            if self.headers.get('Origin') != origin:
+                return self.reply({}, 403)
+            length = int(self.headers.get('Content-Length', 0))
+            if self.path == prefix + '/api/v2/models/' + ocean + '/subscribe':
+                model_attempt('subscriptions', ocean)
+                assert length == 0 and not self.headers.get('Transfer-Encoding')
+                marker = tmp / 'refuse-subscribe'
+                if marker.exists():
+                    marker.unlink()
+                    print('PASS refused model subscription')
+                    return self.reply({}, 503)
+                profiles[cookie]['activeModel'] = ocean
+                print('PASS subscribed model', ocean)
+                self.send_response(200)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            assert self.path == prefix + '/conversation'
+            assert self.headers.get_content_type() == 'application/json'
+            data = json.loads(self.rfile.read(length))
+            model_attempt('creations', data.get('model'))
+            assert data == dict(model=hill) and len(model_chats) == 1
+            assert profiles[cookie] == dict(defaults(), activeModel=ocean)
+            item = chat('7' * 24, 'Hill conversation', hill, model_chats)
+            print('PASS one-off chat', hill, 'default', ocean)
+            return self.reply(dict(conversationId=item['id'], conversation=json.dumps(dict(json=item))))
         if cookie != guest or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         length = int(self.headers['Content-Length'])
