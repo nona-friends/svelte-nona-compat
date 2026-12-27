@@ -1,6 +1,7 @@
 import { buildSubtree } from './upstream/src/lib/utils/tree/buildSubtree.ts'
 import { fileParts } from './attachments.js'
 import { serverCatalog, toolSelection } from './tools.js'
+import { preprompt, settingsApi } from './settings.js'
 
 const { StringDecoder } = process.getBuiltinModule('node:string_decoder')
 const { Buffer } = process.getBuiltinModule('node:buffer')
@@ -310,7 +311,7 @@ export function createClient(base, options = {}) {
       }
       throw error
     }
-    return readBody(response, onChunk, method === 'PATCH', budget)
+    return readBody(response, onChunk, method === 'PATCH' || init.allowEmpty, budget)
   }
 
   async function historyPage(page, signal, budget) {
@@ -330,6 +331,7 @@ export function createClient(base, options = {}) {
   }
 
   return {
+    ...settingsApi(request, unpack, !!token),
     list(page = 0, signal) {
       return historyPage(page, signal)
     },
@@ -395,9 +397,10 @@ export function createClient(base, options = {}) {
         Object.values(overrides).every(value => typeof value === 'boolean'))
       return overrides
     },
-    async create(model, signal) {
+    async create(model, signal, settings) {
       requireShape(typeof model === 'string' && model.trim(), 'Missing Chat UI model')
-      const raw = await request('/conversation', signal, { method: 'POST', body: JSON.stringify({ model }) })
+      const body = JSON.stringify({ model, preprompt: preprompt(settings, model) })
+      const raw = await request('/conversation', signal, { method: 'POST', body })
       // POST /conversation returns the inserted ObjectId as a string and
       // a second, nested SuperJSON string carrying the newly created chat.
       requireShape(raw && typeof raw.conversationId === 'string' && objectId.test(raw.conversationId) &&

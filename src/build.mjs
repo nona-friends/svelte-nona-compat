@@ -14,11 +14,11 @@ function template(html) {
     if (node.type !== 'RegularElement') throw new Error('Unsupported template ' + node.type)
     const props = {}
     for (const a of node.attributes) {
-      if (a.type !== 'Attribute' || !['class', 'value', 'disabled', 'aria-label', 'readonly'].includes(a.name)) {
+      if (a.type !== 'Attribute' || !['class', 'value', 'disabled', 'aria-label', 'readonly', 'hidden'].includes(a.name)) {
         throw new Error('Unsupported attribute ' + a.name)
       }
       // The compiler emits readonly="" for a static boolean attribute.
-      props[a.name] = a.value === true || a.name === 'readonly' || a.name === 'disabled'
+      props[a.name] = a.value === true || ['readonly', 'disabled', 'hidden'].includes(a.name)
         ? true : a.value.map(value => value.data).join('')
     }
     return [node.name, props, node.fragment.nodes.map(encode)]

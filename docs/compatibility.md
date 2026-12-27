@@ -38,6 +38,17 @@ retries, disabled choices, ambiguous names and session isolation.
 [Rendering tests](../client/tool-display.test.mjs) cover failure, progress
 and preview limits. Custom servers, OAuth and full tool views remain open.
 
+**Profile settings, partial.** The [GTK check](../ci/settings.sh) edits the
+[selected model, prompt and streaming mode](preferences.png). The service
+checks the complete updated document, then requires the same cookie after
+restart. Creating a new chat sends the saved prompt. Resetting it restores
+the model default. [API checks](../client/settings.test.mjs) exercise
+conflicts, partial server snapshots, readback, guest and signed-in sessions.
+The [hosted test](../ci/check_settings.py) also checks the stored system
+message on the pinned server. Hosted results are tracked separately. Theme,
+device feedback, paste behavior, examples, artifacts, billing, concurrent
+writes during a save and provider parity still need work.
+
 **Upstream integration check.** The hosted [upstream job](../.github/workflows/native.yml)
 extracts the archive produced by the desktop job, verifies it and starts
 [Chat UI at the pinned revision](https://github.com/huggingface/chat-ui/tree/d5bc26d235f2f4c887d401201557d997830e82cf)

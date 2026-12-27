@@ -68,6 +68,114 @@
   let draftScope = ''
   let generation = null
 
+  let settingsOpen = $state(false)
+  let savedSettings = $state.raw(null)
+  let form = $state.raw(null)
+  let changes = $state.raw({})
+  let settingIndex = $state(0)
+  let selectedModel = $derived(models[settingIndex])
+  let target = $derived(selectedModel?.id)
+  let account = $state('')
+  let huggingChat = $state(null)
+  let providers = $state.raw([])
+  let promptEnabled = $derived(option('customPromptsEnabled') ?? option('customPrompts') !== undefined)
+  let promptTooLong = $derived((option('customPrompts')?.length ?? 0) > 65535)
+
+  function option(key) {
+    const map = form?.[key]
+    return map && Object.hasOwn(map, target) ? map[target] : undefined
+  }
+  function field(key, value) {
+    changes = { ...changes, [key]: value }
+    form = { ...form, [key]: value }
+  }
+  function override(key, value) {
+    const values = { ...form[key] }
+    if (value == null) delete values[target]
+    else values[target] = value
+    changes = { ...changes, [key]: { ...changes[key], [target]: value ?? null } }
+    form = { ...form, [key]: values }
+  }
+  function nextOption(key, values = [undefined, true, false]) {
+    override(key, values[(values.indexOf(option(key)) + 1) % values.length])
+  }
+  function label(key) {
+    const value = option(key)
+    return value === undefined ? 'Default' : value ? 'On' : 'Off'
+  }
+
+  function currentModel() {
+    const found = models.find(m => m.id === conversation?.model)
+    const overrides = savedSettings?.multimodalOverrides
+    return found && overrides && Object.hasOwn(overrides, found.id) ?
+      { ...found, multimodal: overrides[found.id] } : found
+  }
+  function applySettings(next) {
+    savedSettings = next
+    model = Math.max(0, models.findIndex(m => m.id === next.activeModel))
+    if (!supportsTools(currentModel(), next.toolsOverrides)) resetTools()
+  }
+  async function loadProviders(signal, active) {
+    providers = []
+    if (!huggingChat || !target || selectedModel.isRouter) return
+    let choices = []
+    try { choices = await session.providers(target, signal) } catch {}
+    if (active()) providers = Array.from(new Set(['auto', 'preferred', 'fastest', 'cheapest', ...choices]))
+  }
+  function preferences() {
+    if (navigating || !session || credentials.token) return
+    run('Loading settings…', async (signal, active) => {
+      let who = 'Account unavailable'
+      let hosted = null
+      try {
+        const user = await session.account(signal)
+        who = user ? caption(user.username) || 'Signed in' : 'Guest'
+      } catch {}
+      if (!active()) return
+      try { hosted = await session.isHuggingChat(signal) } catch {}
+      if (!active()) return
+      // Keep UI edits and the API's conflict baseline in sync on cancellation.
+      const next = await session.settings(signal)
+      if (!active()) return
+      huggingChat = hosted
+      account = who
+      form = next
+      changes = {}
+      const activeIndex = models.findIndex(m => m.id === next.activeModel)
+      settingIndex = activeIndex < 0 ? model : activeIndex
+      applySettings(next)
+      settingsOpen = true
+      await loadProviders(signal, active)
+      if (!active()) return
+      status = 'Save to update this Chat UI profile. The system prompt applies to new conversations.'
+    })
+  }
+  function nextModel() {
+    settingIndex = (settingIndex + 1) % models.length
+    field('activeModel', models[settingIndex].id)
+    if (huggingChat) run('Loading providers…', async (signal, active) => {
+      await loadProviders(signal, active)
+      if (active()) status = 'Choose a provider for this model.'
+    })
+  }
+  function saveSettings() {
+    run('Saving settings…', async (signal, active) => {
+      const next = await session.saveSettings(changes, signal)
+      if (!active()) return
+      applySettings(next)
+      settingsOpen = false
+      changes = {}
+      form = null
+      status = 'Settings saved'
+    })
+  }
+  function discardSettings() {
+    changes = {}
+    form = null
+    settingsOpen = false
+    status = 'Closed settings without saving'
+  }
+
   function running(chat) {
     if (!chat) return false
     if (chat.turnState?.status) return chat.turnState.status === 'running'
@@ -103,7 +211,7 @@
     clearTimeout(previous.timeout)
     previous.controller.abort()
     busy = false
-    status = reason
+    status = settingsOpen ? 'Operation interrupted. Reload settings to check what was saved.' : reason
   }
   $effect(() => () => stop('Closed'))
 
@@ -146,7 +254,7 @@
     } catch (error) {
       if (!active()) return
       restoreTranscript()
-      status = error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.' : '')
+      status = error.code === 'CHAT_SETTINGS' ? error.message : error.status ? 'Chat UI HTTP ' + error.status + (error.status === 401 ? ' · Check your session.' : '')
         : 'Request failed. Check the server address, connection and Chat UI version.'
       if (stale) status += editing ? ' Cancel edit and refresh before retrying.' : ' Refresh before retrying.'
     } finally {
@@ -172,6 +280,8 @@
       filter = ''
       position = -1
       session = null
+      huggingChat = null
+      savedSettings = null
       install(null)
     }
     server = value
@@ -232,9 +342,13 @@
       const chat = first ? await client.get(first.id, signal) : null
       if (!active()) return
       let available = []
+      let profile = null
       if (!credentials.token) {
         try { available = await client.models(signal) }
         catch { /* Existing conversations still work without the model catalog. */ }
+        if (!active()) return
+        try { profile = await client.settings(signal) }
+        catch { /* Older servers may not expose a complete settings document. */ }
       }
       if (!active()) return
       remember()
@@ -245,7 +359,8 @@
       history = listing.conversations
       more = listing.hasMore
       page = 0
-      model = 0
+      savedSettings = profile
+      model = Math.max(0, available.findIndex(m => m.id === profile?.activeModel))
       models = available
       filter = ''
       title = ''
@@ -346,7 +461,7 @@
 
   function start() {
     run('Creating conversation…', async (signal, active) => {
-      const created = await session.create(models[model].id, signal)
+      const created = await session.create(models[model].id, signal, savedSettings)
       if (!active()) return
       // The insert can move the previous last item onto page two.
       const first = await session.list(0, signal)
@@ -392,7 +507,7 @@
     if (!conversation || navigating || readOnly) return
     resetTools()
     run('Loading tool servers…', async (signal, active) => {
-      const current = models.find(m => m.id === conversation.model)
+      const current = currentModel()
       let overrides = {}
       try { overrides = await session.toolsOverrides(signal) }
       catch (error) {
@@ -432,7 +547,7 @@
         status = 'File selection cancelled'
         return
       }
-      const file = snapshot(local, models.find(m => m.id === conversation.model))
+      const file = snapshot(local, currentModel())
       setAttachments([...attachments, file])
       status = 'Attached ' + file.name + ' · Send to upload'
     } catch (error) {
@@ -447,7 +562,7 @@
     const inputs = retryAssistant ? undefined : (edit ?? draft)
     if ((!retryAssistant && !inputs.trim()) || !conversation || readOnly || busy || generating || waiting) return
     const retry = retryAssistant || editing
-    if (!retryAssistant && !fitsModel(attachments, models.find(m => m.id === conversation.model))) {
+    if (!retryAssistant && !fitsModel(attachments, currentModel())) {
       status = 'Remove unsupported images before sending to this model.'
       return
     }
@@ -464,6 +579,15 @@
       const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder,
         servers: selectedTools }
       const calls = new Map()
+      // Coalesce token bursts for smooth mode. Stop reports only the UTF-16
+      // units actually presented to the user, even with a pending frame.
+      let frame
+      function renderStream() {
+        frame = undefined
+        if (!active() || generation?.generationId !== generationId) return
+        generation.seenContentLength = tokens.length
+        generating = prefix + tokens
+      }
       const result = await session.send(id, payload, update => {
         if (!active()) return
         if (update.type === 'tool' && typeof update.uuid === 'string' && update.uuid.length <= 256 &&
@@ -477,10 +601,15 @@
           return
         }
         if (update.type === 'stream') tokens += update.token
-        if (update.type === 'finalAnswer') tokens = update.text
-        generation.seenContentLength = tokens.length
-        generating = prefix + tokens
-      }, signal)
+        else if (update.type === 'finalAnswer') tokens = update.text
+        else return
+        if (savedSettings?.streamingMode === 'smooth' && update.type === 'stream') {
+          if (!frame) frame = setTimeout(renderStream, 24)
+        } else {
+          clearTimeout(frame)
+          renderStream()
+        }
+      }, signal).finally(() => clearTimeout(frame))
       if (!active()) return
       generation = null
       generating = prefix + result.text
@@ -500,6 +629,7 @@
 </script>
 
 <div class="workspace">
+  <div class="workspace" hidden={settingsOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -558,5 +688,82 @@
     <button class="compact" onclick={() => model = (model + 1) % models.length} disabled={busy || models.length < 2}>Next model</button>
     <button class="compact" onclick={start} disabled={navigating || !models.length}>New chat</button>
     <p class="hint">{credentials.token ? 'Read-only token session' : (caption(models[model]?.id) || 'No model selected')}</p>
+    <button class="compact" onclick={preferences} disabled={!connected || navigating || !!credentials.token}>Settings</button>
   </section>
+  </div>
+  <div class="workspace" hidden={!settingsOpen}>
+    <section class="toolbar">
+      <p class="heading">Settings</p>
+      <p>{account}</p>
+      <button onclick={preferences} disabled={busy}>Reload settings</button>
+      <button onclick={busy ? cancel : discardSettings}>{busy ? 'Cancel' : 'Discard'}</button>
+      <button onclick={saveSettings} disabled={busy || !form}>Save settings</button>
+    </section>
+    <p class="hint">{status}</p>
+    <p class="heading">New conversations</p>
+    <section>
+      <p>{caption(target) || 'No available models'}</p>
+      <button class="compact" onclick={nextModel} disabled={busy || models.length < 2}>Next model</button>
+      <button onclick={() => override('customPromptsEnabled', !promptEnabled)} disabled={busy || !target}>
+        {promptEnabled ? 'Disable prompt' : 'Use prompt'}
+      </button>
+      <button onclick={() => { override('customPrompts', null); override('customPromptsEnabled', null) }}
+        disabled={busy || !target}>Reset prompt</button>
+    </section>
+    <p class="hint">{promptTooLong ? 'Prompt exceeds the editor limit. It will be preserved unless you reset it.' :
+      'Custom system prompt · Reset restores the model default. Disabling sends an empty prompt.'}</p>
+    <textarea aria-label="Custom prompt" value={promptTooLong ? '' : option('customPrompts') ?? ''} disabled={busy || !target || promptTooLong}
+      oninput={e => {
+        if (option('customPromptsEnabled') === undefined && !promptEnabled) override('customPromptsEnabled', false)
+        override('customPrompts', e.target.value)
+      }}></textarea>
+    <p class="heading">Model capabilities</p>
+    <section>
+      <button disabled={busy || !target || huggingChat !== false} onclick={() => nextOption('toolsOverrides')}>
+        {'Tools · ' + label('toolsOverrides')}
+      </button>
+      <button disabled={busy || !target || huggingChat !== false} onclick={() => nextOption('multimodalOverrides')}>
+        {'Images · ' + label('multimodalOverrides')}
+      </button>
+      <button disabled={busy || !target || huggingChat !== false} onclick={() => nextOption('reasoningOverrides')}>
+        {'Reasoning · ' + label('reasoningOverrides')}
+      </button>
+      <button disabled={busy || !target || !(option('reasoningOverrides') ?? selectedModel?.supportsReasoning)}
+        onclick={() => nextOption('reasoningEffortOverrides', [undefined, 'low', 'medium', 'high'])}>
+        {'Effort · ' + (option('reasoningEffortOverrides') || 'Default')}
+      </button>
+      <button disabled={busy || !target} onclick={() => nextOption('artifactsOverrides')}>
+        {'Artifacts · ' + label('artifactsOverrides')}
+      </button>
+    </section>
+    <section>
+      <button disabled={busy || !providers.length} onclick={() => nextOption('providerOverrides', [undefined, ...providers])}>
+        Next provider
+      </button>
+      <p class="hint">{providers.length ? 'Inference provider · ' + caption(option('providerOverrides') || 'Default')
+        : 'This deployment manages provider selection.'}</p>
+    </section>
+    <p class="heading">Profile preferences</p>
+    <section>
+      <button disabled={busy} onclick={() => field('streamingMode', form.streamingMode === 'raw' ? 'smooth' : 'raw')}>
+        {form?.streamingMode === 'raw' ? 'Stream · Raw' : 'Stream · Smooth'}
+      </button>
+      <button disabled={busy} onclick={() => field('directPaste', !form.directPaste)}>
+        {form?.directPaste ? 'Direct paste · On' : 'Direct paste · Off'}
+      </button>
+      <button disabled={busy} onclick={() => field('hapticsEnabled', !form.hapticsEnabled)}>
+        {form?.hapticsEnabled ? 'Haptics · On' : 'Haptics · Off'}
+      </button>
+      <button disabled={busy || !target} onclick={() => nextOption('hidePromptExamples')}>
+        {'Hide tips · ' + label('hidePromptExamples')}
+      </button>
+    </section>
+    <p class="hint">Haptics, direct paste, examples and artifacts are saved for use in compatible front ends.</p>
+    <section>
+      <p>Share conversations with model authors</p>
+      <button disabled={busy} onclick={() => field('shareConversationsWithModelAuthors', !form.shareConversationsWithModelAuthors)}>
+        {form?.shareConversationsWithModelAuthors ? 'Sharing on' : 'Sharing off'}
+      </button>
+    </section>
+  </div>
 </div>

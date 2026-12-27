@@ -21,9 +21,19 @@ class Element {
     active++
   }
   on(event, fn) {
+    if (event === 'focus') {
+      assert(this.kind === 'entry' || this.props.editable, 'Unexpected editor focus listener')
+      this.focusListener = fn
+      return () => { this.focusListener = null }
+    }
     assert(event === (this.kind === 'button' ? 'activate' : 'input'), 'Wrong event')
     this.listener = fn
     return () => { this.listener = null }
+  }
+  focus() {
+    assert(visible().includes(this) && this.props.enabled, 'Cannot focus detached or disabled editor')
+    win.focused = this
+    this.focusListener()
   }
   update(patch) {
     assert(!this.disposed, 'Updated disposed widget')
@@ -36,7 +46,8 @@ class Element {
   dispose() {
     if (this.disposed) return
     this.disposed = true
-    assert(!this.listener, 'Listener still attached')
+    assert(!this.listener && !this.focusListener, 'Listener still attached')
+    if (win.focused === this) win.focused = null
     for (const child of this.children) child.dispose()
     active--
   }
@@ -104,6 +115,34 @@ assert(view().includes('Before'), 'Initial props not applied')
 const output = visible().find(w => w.kind === 'textview')
 assert(output && !output.props.editable && !output.listener, 'Read-only transcript is editable')
 assert(!button('Unavailable').props.enabled, 'Static disabled attribute lost')
+const workspace = win.root.children[0]
+const baseline = active
+const draft = visible().find(w => w.kind === 'entry')
+draft.focus()
+draft.props.text = 'Editing'
+draft.listener({ text: 'Editing' })
+assert(output.props.text === 'Editing' && win.focused === draft, 'Lost entry focus or input')
+const lateInput = draft.listener
+const lateClick = button('Settings').listener
+button('Settings').listener()
+assert(workspace.children.length === 1 && workspace.children[0].props.height === 'fill', 'Hidden panel affects layout')
+assert(draft.disposed && output.disposed && !view().includes('Never visible'), 'Hidden controls still live')
+const prompt = visible().find(w => w.kind === 'textview')
+assert(prompt.props.text === 'Editing' && prompt.props.editable, 'Hidden panel missed edit')
+prompt.focus()
+prompt.props.text = 'Changed'
+prompt.listener({ text: 'Changed' })
+button('Back').listener()
+lateInput({ text: 'Stale' })
+lateClick()
+const restored = visible().find(w => w.kind === 'entry')
+assert(restored && restored !== draft && restored.props.text === 'Changed' && win.focused === restored,
+  'Failed to restore editor state or ignored a new binding')
+assert(!button('Unavailable').props.enabled && active === baseline, 'Lost props or leaked hidden controls')
+button('Settings').listener()
+assert(win.focused === visible().find(w => w.kind === 'textview'), 'Lost textarea focus')
+button('Back').listener()
+assert(active === baseline, 'Repeated panel switch leaked widgets')
 button('Load').listener()
 assert(view().includes('Loading'), 'No synchronous loading state')
 setTimeout(() => {

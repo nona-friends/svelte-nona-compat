@@ -2,6 +2,19 @@
 # Positions are measured in the initial 940x740 client area.
 source ci/clipboard.sh
 press_at() { xdotool mousemove --window "$wid" "$1" "$2" click 1; }
+# Shared by the loopback service check and the upstream deployment. The
+# hosted client deliberately runs without trace or semantic test hooks.
+edit_profile() {
+  press_at 526 169
+  sleep .2
+  press_at 470 258
+  xdotool key --clearmodifiers ctrl+a
+  xdotool type --clearmodifiers --delay 30 -- 'Answer in haiku'
+  sleep .2
+  press_at 676 169
+  press_at 98 491
+  sleep .2
+}
 select_attachment() {
   local picker
   press_at 836 129

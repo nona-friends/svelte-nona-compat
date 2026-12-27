@@ -14,15 +14,34 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 tmp = Path(sys.argv[1])
-ids = ["a" * 24, "b" * 24, "c" * 24]
+ids = [letter * 24 for letter in 'abcde']
 models = ["local/base", "local/second"]
 stopped = threading.Event()
 stream_id = None
 nonce = uuid.uuid4().hex[:8]
+guest = 'guest=' + nonce
+prompt = 'Answer in haiku'
 prefix = "/fixture"
 chats = {}
 session_opened = False
 settling = 0
+
+
+def defaults():
+    # Saving a prompt must not reset unrelated preferences or override keys
+    # just because their model no longer appears in the catalog.
+    archived = 'local/archived'
+    return dict(activeModel=models[0], streamingMode='smooth', directPaste=True,
+                hapticsEnabled=False, shareConversationsWithModelAuthors=False,
+                customPrompts={archived: 'Keep this one'}, customPromptsEnabled={archived: False},
+                hidePromptExamples={archived: True}, multimodalOverrides={archived: True},
+                toolsOverrides={models[0]: False, models[1]: True},
+                artifactsOverrides={archived: True}, providerOverrides={archived: 'cpu'},
+                reasoningOverrides={archived: True}, reasoningEffortOverrides={archived: 'medium'})
+
+
+profiles = {guest: defaults()}
+settings_writes = 0
 
 
 def chat(key, name, model):
@@ -63,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(status)
         if init:
-            self.send_header('Set-Cookie', 'guest=' + nonce + '; Path=/; HttpOnly')
+            self.send_header('Set-Cookie', guest + '; Path=/; HttpOnly')
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
@@ -72,22 +91,39 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         global session_opened, settling
         path = self.path
-        if session_opened and self.headers.get('Cookie') != 'guest=' + nonce:
-            return self.reply({}, 401)
+        cookie = self.headers.get('Cookie')
         if path == prefix + '/api/v2/conversations?p=0':
-            if session_opened and (tmp / 'restart').exists():
+            # Trace starts intentionally ignore CLI credentials. Only a single
+            # marked bootstrap may reissue the synthetic cookie after a restart.
+            issue = tmp / 'issue-settings-cookie'
+            if not cookie and issue.exists():
+                issue.unlink()
+                print('PASS reissued settings guest cookie')
+            elif cookie != guest and (session_opened or cookie):
+                return self.reply({}, 401)
+            if cookie == guest and (tmp / 'restart').exists():
                 print('PASS supplied session on restart')
+            if cookie == guest and ids[3] in chats and settings_writes == 1:
+                print('PASS persisted prompt chat in history')
             session_opened = True
             rows = [dict(id=key, _id=key, title=item['title'], model=item['model'])
                     for key, item in chats.items()]
             return self.reply(dict(json=dict(conversations=rows, hasMore=False),
                                    meta=dict(values={'conversations.0._id': [['custom','ObjectId']]}, v=1)), init=True)
-        if self.headers.get('Cookie') != 'guest=' + nonce:
+        if cookie not in profiles:
             return self.reply({}, 401)
         if path == prefix + '/api/v2/models':
             return self.reply(dict(json=[dict(id=m, supportsTools=m == models[0]) for m in models]))
+        for model in models:
+            if path == prefix + '/api/v2/models/' + model:
+                return self.reply(dict(json=dict(id=model, providers=[dict(provider='cpu'), dict(provider='gpu')])))
+        if path == prefix + '/api/v2/user':
+            return self.reply(dict(json=None))
+        if path == prefix + '/api/v2/public-config':
+            return self.reply(dict(json=dict(PUBLIC_APP_ASSETS='chatui', PUBLIC_APP_NAME='Local Chat')))
         if path == prefix + '/api/v2/user/settings':
-            return self.reply(dict(json=dict(toolsOverrides={models[0]: False, models[1]: True})))
+            return self.reply(dict(json=dict(**profiles[cookie], welcomeModalSeen=False,
+                                             welcomeModalSeenAt=None, mlInternOnboardingSeen=False)))
         if path == prefix + '/api/mcp/servers':
             return self.reply([dict(id='base-weather', name='weather', type='base', url=mcp.url, isLocked=False),
                                dict(id='base-closed', name='closed', type='base', url=mcp.url, isLocked=True)])
@@ -102,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({}, 404)
 
     def do_PATCH(self):
-        if self.headers.get('Cookie') != 'guest=' + nonce or self.headers.get('Origin') != origin:
+        if self.headers.get('Cookie') != guest or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         assert self.path == prefix + '/api/v2/conversations/' + ids[2]
         patch = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -112,14 +148,47 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(dict(json=dict(success=True)))
 
     def do_POST(self):
-        global stream_id, settling
-        if self.headers.get('Cookie') != 'guest=' + nonce or self.headers.get('Origin') != origin:
+        global stream_id, settling, settings_writes
+        cookie = self.headers.get('Cookie')
+        if cookie not in profiles or self.headers.get('Origin') != origin:
             return self.reply({}, 403)
         length = int(self.headers['Content-Length'])
         body = self.rfile.read(length)
+        if self.path == prefix + '/api/v2/user/settings':
+            assert self.headers.get_content_type() == 'application/json'
+            assert settings_writes < 2
+            expected = defaults()
+            expected['activeModel'] = models[1]
+            expected['streamingMode'] = 'raw'
+            if settings_writes == 0:
+                expected['customPrompts'][models[1]] = prompt
+                expected['customPromptsEnabled'][models[1]] = True
+            else:
+                assert ids[3] in chats
+            data = json.loads(body)
+            assert data == expected, 'Incomplete settings or unrelated preferences changed'
+            profiles[cookie] = data
+            settings_writes += 1
+            print('PASS preserved full settings snapshot', settings_writes)
+            # Pinned Chat UI returns an empty 200, then the client reads back.
+            self.send_response(200)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if self.path == prefix + '/conversation':
-            assert json.loads(body) == {'model': models[1]}
-            item = chat(ids[2], 'Fresh thread', models[1])
+            expected = {'model': models[1]}
+            if settings_writes == 1:
+                expected['preprompt'] = prompt
+            assert json.loads(body) == expected
+            key = ids[2 + settings_writes]
+            assert key not in chats
+            title = ['Fresh thread', 'Persisted prompt', 'Model defaults'][settings_writes]
+            item = chat(key, title, models[1])
+            if settings_writes:
+                assert profiles[cookie]['activeModel'] == item['model']
+                item['preprompt'] = expected.get('preprompt', 'Model default')
+                item['messages'][0]['content'] = item['preprompt']
+                print('PASS new chat', title)
             return self.reply(dict(conversationId=item['id'], conversation=json.dumps(dict(json=item))))
         path = prefix + '/conversation/' + ids[2]
         if self.path == path + '/stop-generating':

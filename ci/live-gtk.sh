@@ -127,5 +127,18 @@ if grep -Fq "$weather" "$log/copied.txt"; then exit 1; fi
 press_at 858 289
 wait_for_text "Result · $weather"
 scrot -o "$dir/tools-restart.png"
+press_at 858 701
+sleep 1
+edit_profile
+scrot -o "$dir/settings.png"
+press_at 834 47
+python3 -B ci/check_settings.py saved
+wait_for_text "Result · $weather"
 close_client
 echo 'PASS native selection, configured MCP server, tool result in history and restart'
+open_client "$base" "$dir/settings-restart.log"
+wait_for_text "$receipt"
+press_at 382 701
+python3 -B ci/check_settings.py created
+close_client
+echo 'PASS server preferences and new conversation after native restart'

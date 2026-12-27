@@ -6,6 +6,14 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, attach files or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including login, file previews, tool authorization and model configuration.
 
+Use [Settings](client/README.md#profile-settings) to save the default model,
+system prompts, streaming mode and other preferences on the server. The
+[GTK settings test](ci/settings.sh) verifies the model and prompt in a new
+conversation after a restart with the same guest cookie. It then restores
+the model default and checks that unrelated preferences survived.
+
+![Editing a guest profile on a local Chat UI deployment](docs/preferences.png)
+
 Select a configured [MCP server](client/README.md#tools) for a conversation,
 follow progress and inspect the saved result. The GTK test uses a separate
 loopback MCP service. It verifies the original result after restart and
@@ -112,7 +120,10 @@ runtime from the same release. The build converts static template literals
 to trees. The host implements their traversal and connects individual native
 events to compiled handlers. Supported cases include nested single-root
 components, props, state, derived values, text, buttons, single-line inputs,
-text areas and fixed row/column layouts. Templates update after events,
+text areas and fixed row/column layouts. Use `hidden={condition}` to switch
+between mounted Svelte panels. Hidden widgets leave the native layout and
+the tab order. Revealing the panel rebuilds the controls from current state
+and reconnects the listeners. Templates update after events,
 timers and asynchronous work. General DOM, CSS, hydration, structural blocks, transitions and
 SvelteKit routing are outside this subset. Compiler internals can change
 between releases.

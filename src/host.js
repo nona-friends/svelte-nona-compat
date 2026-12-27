@@ -52,6 +52,10 @@ export function append(anchor, node) {
 export function set_text(node, value) { node.text = String(value ?? '') }
 export function set_value(node, value) { node.props.value = value }
 export function set_class(node, flags, value) { node.props.class = value }
+export function set_attribute(node, name, value) {
+  if (name !== 'hidden') throw new Error('Unsupported dynamic attribute ' + name)
+  node.props.hidden = value != null && value !== false
+}
 
 export function delegated(event, node, fn) {
   if (event === 'click') node.props.onClick = fn

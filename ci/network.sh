@@ -1,6 +1,10 @@
 base=$(cat "$tmp/url")
 source ci/window.sh
 nonce=$(cat "$tmp/nonce")
+if [[ ${SCENARIO:-all} == settings ]]; then
+  source ci/settings.sh
+  return
+fi
 launch live --server "$base"
 click 'Connect'
 expect 'Field notes'
@@ -155,3 +159,4 @@ capture history
 grep -Fq 'PASS supplied session on restart' "$log/fixture.log"
 close_client
 unset NONA_CHAT_COOKIE
+source ci/settings.sh

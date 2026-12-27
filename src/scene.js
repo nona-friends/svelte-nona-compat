@@ -5,6 +5,7 @@ const roles = {
 }
 
 function label(node) {
+  if (node.props.hidden) return ''
   if (node.type === '#text') return node.text
   return node.children.map(label).join('')
 }
@@ -70,24 +71,36 @@ export function scene(gui, options) {
     const children = []
     if (kind === 'column' || kind === 'row') {
       for (const child of node.children) {
-        if (child.type === '#anchor' || (child.type === '#text' && !child.text.trim())) continue
+        if (child.props.hidden || child.type === '#anchor' || (child.type === '#text' && !child.text.trim())) continue
         children.push(sync(child, seen))
       }
     }
 
     if (!node.widget) {
-      node.widget = new gui.Element(kind, props, children)
-      if (kind === 'button') node.off = node.widget.on('activate', () => {
-        if (!closed && node.previous.enabled && node.props.onClick) {
+      const widget = new gui.Element(kind, props, children)
+      node.widget = widget
+      if (kind === 'button') node.off = widget.on('activate', () => {
+        if (!closed && node.widget === widget && node.previous.enabled && node.props.onClick) {
           dispatch(() => node.props.onClick())
         }
       })
-      if (kind === 'entry' || (kind === 'textview' && props.editable)) node.off = node.widget.on('input', event => {
-        if (closed) return
-        node.previous.text = event.text
-        const change = node.props.onChange
-        dispatch(() => { if (change) change({ target: { value: event.text } }) })
-      })
+      if (kind === 'entry' || (kind === 'textview' && props.editable)) {
+        const stopInput = widget.on('input', event => {
+          if (closed || node.widget !== widget || !node.previous.enabled) return
+          node.previous.text = event.text
+          const change = node.props.onChange
+          dispatch(() => { if (change) change({ target: { value: event.text } }) })
+        })
+        // Remember the last editor of each switchable panel. Keep references
+        // to framework nodes only, as native descendants are disposed on hide.
+        const stopFocus = widget.on('focus', () => {
+          if (closed || node.widget !== widget) return
+          for (let panel = node; panel; panel = panel.parent) {
+            if (Object.hasOwn(panel.props, 'hidden')) panel.lastEditor = node
+          }
+        })
+        node.off = () => { stopInput(); stopFocus() }
+      }
     } else {
       const patch = {}
       for (const key of Object.keys(props)) {
@@ -122,10 +135,26 @@ export function scene(gui, options) {
     if (closed) return
     const seen = []
     sync(root, seen)
-    for (const old of live) {
-      if (seen.includes(old)) continue
+    // setChildren already detached the hidden branches. Nona disposes a
+    // subtree recursively, so remove listeners first and release each root
+    // just once. Later reveals rebuild the widgets with current Svelte props.
+    const removed = new Set(live.filter(node => !seen.includes(node)))
+    for (const old of removed) {
       if (old.off) old.off()
-      old.widget.dispose()
+      old.off = null
+    }
+    for (const old of removed) {
+      if (!removed.has(old.parent)) old.widget.dispose()
+      old.widget = old.previous = old.last = null
+    }
+    if (opened) {
+      for (const panel of seen) {
+        const editor = panel.lastEditor
+        if (editor && !live.includes(panel) && seen.includes(editor) && editor.previous.enabled) {
+          editor.widget.focus()
+          break
+        }
+      }
     }
     live = seen
     if (opened && trace) report()

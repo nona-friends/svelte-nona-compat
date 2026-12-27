@@ -13,6 +13,7 @@ tmp=$(mktemp -d "$PWD/out/session.XXXXXXXX")
 pid=''
 fixture=''
 events=''
+timeout 8 bash -c 'until xdotool getdisplaygeometry >/dev/null 2>&1; do sleep .05; done'
 openbox >"$log/openbox.log" 2>&1 &
 wm=$!
 cleanup() {
@@ -91,7 +92,7 @@ input() {
   sleep .18
 }
 
-if [[ ${SCENARIO:-all} != network ]]; then
+if [[ ${SCENARIO:-all} == all || ${SCENARIO:-all} == demo ]]; then
   launch demo --demo
   capture initial
   source ci/scenario.sh

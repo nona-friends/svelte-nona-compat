@@ -26,6 +26,38 @@ The address is a Chat UI application URL, separate from its model provider URL.
    above the transcript. **Remove last** removes the most recent selection.
    Switching conversations stores the draft and file contents in memory.
 
+### Profile settings
+
+Connect to your deployment and open **Settings** in the bottom row. The
+panel shows the current account or guest session. **Next model** here chooses
+the default model to save. The button in the main composer changes only the
+next conversation. Enter a custom system prompt and select **Use prompt**.
+**Disable prompt** retains the text and explicitly sends an empty instruction.
+**Reset prompt** removes both overrides so the server supplies its default.
+Existing conversations keep their own instructions.
+
+Choose **Save settings** to merge the edited keys into a fresh server
+snapshot. The client reads it back before confirming. On a conflict, use
+**Reload settings** to discard the pending edits and load the server version.
+Chat UI has no conditional settings write. Changes by another device in
+the interval between the last read and write can still be lost. If a save
+is interrupted, reload to check the result. A first guest write interrupted
+before the cookie arrives can leave an inaccessible server profile.
+
+Smooth mode groups incoming tokens into short frames. Raw mode displays
+each update immediately. Model overrides affect image acceptance and tool
+availability. The deployment applies supported reasoning and provider
+preferences. On HuggingChat, use **Next provider** to cycle among routing
+policies, available providers and the server default. Model capability
+switches managed by the deployment stay disabled. The sharing preference
+is part of the server profile. Haptics, direct paste, example visibility
+and artifact overrides can be saved but have no local effect yet.
+
+Settings require a compatible server and a writable session. A read-only
+token cannot update them. The client keeps the cookie in memory. To use
+the same guest profile after a restart, supply the original cookie as
+described under [Sessions and limits](#sessions-and-limits).
+
 ### Attachments
 
 Select up to five regular files of up to 1 MiB each. UTF-8 text files may
