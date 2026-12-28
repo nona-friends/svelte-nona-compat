@@ -464,17 +464,19 @@ export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
 qid=$(node ci/check_questions.mjs seed)
 [[ $qid =~ ^[0-9a-f]{24}$ ]]
 open_client "$base" "$dir/question.log"
-wait_for_text "Weather station $qid"
+# The pending request adds a taller row above the conversation. Target the
+# center of each text view so the click stays inside after a layout change.
+wait_for_text "Weather station $qid" 421
 press_at 842 101
-wait_for_text "Choose a city $qid"
+wait_for_text "Choose a city $qid" 295
 paste_share_field 470 596 "Paris $qid"
 press_at 98 701
-wait_for_text "Action · accept"
+wait_for_text "Action · accept" 392
 grep -Fq "\"city\": \"Paris $qid\"" "$log/copied.txt"
 scrot -o "$dir/question-review.png"
 node ci/check_questions.mjs prepared "$qid"
 press_at 98 701
 node ci/check_questions.mjs resolved "$qid"
-wait_for_text "Station refreshed $qid"
+wait_for_text "Station refreshed $qid" 413
 close_client
 echo 'PASS native question confirmation and exact Chat UI database resolution'

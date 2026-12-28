@@ -96,10 +96,10 @@ close_client() {
 wait_for_text() {
   for _ in {1..24}; do
     kill -0 "$pid"
-    read_transcript >"$log/copied.txt"
+    read_transcript "${2:-330}" >"$log/copied.txt"
     if grep -Fq "$1" "$log/copied.txt"; then return 0; fi
     sleep .15
   done
-  echo "Expected text was absent from the GTK selection" >&2
+  echo "GTK selection did not match at y=${2:-330} (line ${BASH_LINENO[0]})" >&2
   return 1
 }
