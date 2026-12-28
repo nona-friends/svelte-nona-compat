@@ -1,0 +1,39 @@
+{
+  "name": "svelte-nona-compat",
+  "version": "0.1.0",
+  "description": "Svelte 5 renderer and build tools for native GTK applications on Nona",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nona-friends/svelte-nona-compat.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.3"
+  },
+  "private": true,
+  "exports": {
+    ".": "./src/index.js",
+    "./image": "./src/image.js",
+    "./build": "./src/build.mjs"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "prepare:client": "node client/fetch.mjs",
+    "build": "node build.mjs",
+    "test:consumer": "node ci/consumer.mjs",
+    "test": "node client/upstream-read.test.mjs && npm run build && node out/probe.js && node client/api.test.mjs && node client/elicitation.test.mjs && node client/answers.test.mjs && node client/account.test.mjs && node client/search.test.mjs && node client/sharing.test.mjs && node client/replay.test.mjs && node client/model-api.test.mjs && node client/models-view.test.mjs && node client/attachments.test.mjs && node client/tools.test.mjs && node client/tool-display.test.mjs && node client/settings.test.mjs && node client/downloads.test.mjs && node client/preview.test.mjs && node client/private-file.test.mjs"
+  },
+  "dependencies": {
+    "acorn": "8.19.2",
+    "esbuild": "0.25.10"
+  },
+  "peerDependencies": {
+    "svelte": "5.53.7"
+  },
+  "devDependencies": {
+    "svelte": "5.53.7"
+  }
+}
