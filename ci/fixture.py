@@ -6,6 +6,7 @@ import io
 import json
 import mcp_fixture
 from preview import PreviewSession
+from questions import QuestionSession
 import re
 import sys
 import threading
@@ -51,6 +52,8 @@ history_account = 'history=' + nonce
 search_account = 'search=' + nonce
 preview_account = 'preview=' + nonce
 preview_session = None
+questions_account = 'questions=' + nonce
+questions_session = None
 models_account = 'models=' + nonce
 replay_account = 'replay=' + nonce
 share_accounts = {role: 'share_' + role + '=' + nonce for role in ['owner', 'reader']}
@@ -257,7 +260,8 @@ def archive():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        if (tmp / 'start-account').exists() or getattr(self, 'headers', {}).get('Cookie') == preview_account:
+        if ((tmp / 'start-account').exists() or
+                getattr(self, 'headers', {}).get('Cookie') in (preview_account, questions_account)):
             return
         print(self.command, self.path, fmt % args)
 
@@ -482,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         finish(8, message['content'] + ' · 🐝 onward · saved')
 
     def do_GET(self):
-        global session_opened, settling, preview_session
+        global session_opened, settling, preview_session, questions_session
         if (tmp / 'start-account').exists():
             return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         path = self.path
@@ -494,6 +498,14 @@ class Handler(BaseHTTPRequestHandler):
                                              enableAssistants=False, transcriptionEnabled=False,
                                              taskModelId=None, mlAssistantModels=[], slackMcpSync=None,
                                              traceDatasetPush=False)))
+        start_questions = tmp / 'start-questions'
+        if not cookie and path == listing + '?p=0' and start_questions.exists():
+            start_questions.unlink()
+            if questions_session is None:
+                questions_session = QuestionSession(tmp, prefix, origin, nonce, defaults())
+            return questions_session.serve(self, questions_account, issue=True)
+        if questions_session and (cookie == questions_account or questions_session.owns(path)):
+            return questions_session.serve(self, questions_account)
         start_preview = tmp / 'start-preview'
         if not cookie and path == listing + '?p=0' and start_preview.exists():
             start_preview.unlink()
@@ -743,6 +755,8 @@ class Handler(BaseHTTPRequestHandler):
         if (tmp / 'start-account').exists():
             return accounts.serve(self, tmp, prefix, origin, nonce, defaults())
         cookie = self.headers.get('Cookie')
+        if questions_session and (cookie == questions_account or questions_session.owns(self.path)):
+            return questions_session.serve(self, questions_account)
         if cookie in share_histories:
             return self.sharing_post(cookie)
         if cookie == replay_account or self.path.startswith(tuple(replay_paths)):

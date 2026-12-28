@@ -5,10 +5,12 @@
   import { caption, chunk, chunkSize } from './display.js'
   import { isConversationGenerationActive, isTurnSubscribable, turnStateOf } from './upstream/src/lib/utils/generationState.ts'
   import { reconnectBackoffMs } from './upstream/src/lib/utils/streamReconnect.ts'
-  import { recoverPost, replayMessage, replyStatus, settledReply, toolEvents } from './replay.js'
+  import { activeTurn, recoverPost, replayMessage, replyStatus, settledReply, toolEvents } from './replay.js'
   import { fitsModel, maxFiles, reusable, snapshot } from './attachments.js'
   import { supportsTools } from './tools.js'
   import { formatTools } from './tool-display.js'
+  import { pendingQuestions } from './elicitation.js'
+  import Question from './Question.svelte'
   import { previewAttachment } from './preview.js'
   import { imageFrame } from './image-codec.js'
   import { choices, downloadWriter, matchChoice } from './files.js'
@@ -95,7 +97,7 @@
   let request = null
   let scope = ''
   let draftScope = ''
-  let generation = null
+  let generation = $state.raw(null)
 
   let settingsOpen = $state(false)
   let shareOpen = $state(false)
@@ -574,6 +576,157 @@
     status = 'Closed settings without saving'
   }
 
+  // A blocking tool may wait inside the original POST. Its answer must be
+  // able to use a second connection even while the composer is locked.
+  let liveQuestions = $state.raw([])
+  let acknowledged = $state.raw([])
+  let unconfirmed = $state.raw([])
+  let selectedQuestion = $state.raw(null)
+  let answering = $state.raw(null)
+  let questionNote = $state('')
+  let questionIndex = $state(0)
+  let clock = $state(Date.now())
+  let pendingResume = $state.raw(null)
+  let openQuestions = $derived.by(() => {
+    if (stale || readOnly || !conversation) return []
+    const branch = truncateAt < 0 ? path : path.slice(0, truncateAt)
+    const messages = liveQuestions.length ? [...branch, { id: 'live', from: 'assistant', updates: liveQuestions }] : branch
+    return pendingQuestions(messages, preview, clock).filter(q =>
+      !acknowledged.includes(q.elicitationId) && !unconfirmed.includes(q.elicitationId))
+  })
+  let currentQuestion = $derived(openQuestions[questionIndex % Math.max(openQuestions.length, 1)])
+  // A foreground stream may deliberately wait for a tool's answer. Extend
+  // that stream's deadline once per expiry, bounded by the server's hour.
+  $effect(() => {
+    if (!generation || !request) return
+    let until = 0
+    for (const item of openQuestions) {
+      if (item.messageId === 'live' || item.messageId === generation.messageId) {
+        until = Math.max(until, item.expiresAt ?? generation.questionLimit)
+      }
+    }
+    until = Math.min(until, generation.questionLimit)
+    if (until !== request.questionUntil) {
+      request.questionUntil = until
+      request.renew(Math.max(120000, until - Date.now() + 5000))
+    }
+  })
+  $effect(() => {
+    const next = openQuestions.map(q => q.expiresAt).filter(Boolean).sort((a, b) => a - b)[0]
+    if (!next) return
+    const timer = setTimeout(() => clock = Date.now(), Math.min(60000, Math.max(1, next - Date.now() + 1)))
+    return () => clearTimeout(timer)
+  })
+  $effect(() => {
+    if (selectedQuestion && !answering && !findQuestion(selectedQuestion)) {
+      selectedQuestion = null
+      status = 'The question closed or changed. Check the conversation.'
+    }
+  })
+  function findQuestion(question) {
+    const latest = openQuestions.find(q => q.elicitationId === question.elicitationId)
+    if (!latest || latest.expiresAt <= Date.now()) return
+    // The server assigns the real message ID after a streaming POST.
+    const comparable = question.messageId === 'live' ? { ...latest, messageId: 'live' } : latest
+    if (JSON.stringify(question) === JSON.stringify(comparable)) return latest
+  }
+  function ask() {
+    if (!currentQuestion || answering || pendingResume || (busy && !generation)) return
+    questionNote = ''
+    selectedQuestion = currentQuestion
+  }
+  function clearQuestion() {
+    if (answering) return
+    selectedQuestion = null
+    questionNote = ''
+  }
+  function scrubAnswers() {
+    answering?.controller.abort()
+    answering = selectedQuestion = pendingResume = null
+    liveQuestions = acknowledged = unconfirmed = []
+    questionNote = ''
+    questionIndex = 0
+  }
+  function liveUpdate(update) {
+    if (update.type === 'elicitation' || update.type === 'turnState') liveQuestions = [...liveQuestions, update]
+    if (update.type === 'finalAnswer' || (update.type === 'status' && update.status === 'error') ||
+        (update.type === 'turnState' && ['failed', 'done'].includes(update.state))) liveQuestions = []
+  }
+  async function submitAnswer(question, payload) {
+    const latest = findQuestion(question)
+    if (pendingResume || answering || readOnly || !latest || !current || (busy && !generation)) return
+    const controller = new AbortController()
+    const task = { controller, client: session, id: current }
+    answering = task
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    const valid = () => answering === task && session === task.client && current === task.id
+    try {
+      const receipt = await session.answer(current, latest, payload, selectedTools, controller.signal)
+      if (!valid()) return
+      acknowledged = [...acknowledged, latest.elicitationId]
+      questionIndex = 0
+      selectedQuestion = null
+      status = receipt.already ? 'Already answered. Following the existing reply.' :
+        receipt.action === 'accept' ? 'Answer received' : receipt.action === 'cancel' ? 'Request dismissed' : 'Request declined'
+      if (receipt.resume) {
+        pendingResume = { ...task, receipt, question: latest, owner: request }
+        continueAnswer()
+      } else if (!busy && subscription?.messageId !== latest.messageId) {
+        // The server owns assistant continuations. Never POST a second turn.
+        move(0)
+      }
+    } catch (error) {
+      if (!valid()) return
+      if (error.status === 400 || error.status === 422) {
+        questionNote = 'The server rejected this answer. Go back and check each field.'
+      } else {
+        selectedQuestion = null
+        unconfirmed = [...unconfirmed, latest.elicitationId]
+        status = (error.status ? httpStatus(error.status) : 'Answer unconfirmed.') + ' Refresh before trying again.'
+      }
+    } finally {
+      clearTimeout(timeout)
+      if (valid()) answering = null
+    }
+  }
+  function continueAnswer(owner = null) {
+    if (!pendingResume || request || pendingResume.owner !== owner) return
+    const { id, client, receipt, question } = pendingResume
+    pendingResume = null
+    if (session !== client || id !== current || readOnly) return
+    const turn = path.find(m => m.id === question.messageId) || path.find(m =>
+      m.updates?.some(u => u.type === 'elicitation' && u.request?.elicitationId === question.elicitationId))
+    const project = turn && replayMessage(turn)
+    detach()
+    run('Continuing the tool call…', async (signal, active) => {
+      const generationId = process.getBuiltinModule('node:crypto').randomUUID()
+      generation = { id, generationId, seenContentLength: turn?.content.length || 0,
+        messageId: turn?.id, questionLimit: Date.now() + 3600000 }
+      let result
+      try {
+        result = await client.resume(receipt, generationId, update => {
+          if (!active()) return
+          const next = project?.(update)
+          if (next) {
+            preview = next
+            generation.seenContentLength = next.content.length
+          } else if (!project) liveUpdate(update)
+        }, signal)
+      } catch (error) {
+        if (!active()) return
+        if (error.code !== 'CHAT_DISCONNECTED') { stale = true; throw error }
+      }
+      if (!active()) return
+      generation = null
+      stale = true
+      const saved = await client.get(id, signal)
+      if (!active()) return
+      remember()
+      install(saved, turn?.id, path.at(-1)?.id)
+      status = subscription ? 'Following reply…' : result ? replyStatus(saved, generationId, result) : 'Conversation refreshed'
+    })
+  }
+
   function running(chat) {
     if (!chat) return false
     if (chat.turnState?.status) return chat.turnState.status === 'running'
@@ -582,7 +735,7 @@
 
   function replayTarget(chat) {
     if (!chat || chat.shared || viewOnly) return
-    const last = chat.messages.findLast(m => m.from === 'assistant')
+    const last = activeTurn(chat)
     if (!last?.generationId || last.interrupted) return
     // The state and message snapshots can be written in different commits.
     const state = chat.turnState
@@ -687,6 +840,7 @@
   }
 
   function restoreTranscript() {
+    liveQuestions = []
     if (!generating) return
     generating = ''
     liveTools = []
@@ -711,6 +865,12 @@
   function stop(reason) {
     const previous = request
     if (!previous) return
+    if (pendingResume?.owner === previous) pendingResume = null
+    if (generation) {
+      answering?.controller.abort()
+      answering = selectedQuestion = null
+      stale = true
+    }
     request = null
     fileAction = ''
     generation = null
@@ -738,7 +898,7 @@
     shareWrite = ''
     scanning = false
   }
-  $effect(() => () => { detach(); stop('Closed'); frame?.dispose() })
+  $effect(() => () => { scrubAnswers(); detach(); stop('Closed'); frame?.dispose() })
 
   function cancel() {
     const point = canStop ? subscription : generation
@@ -774,12 +934,12 @@
   async function run(label, action) {
     if (request) return
     const controller = new AbortController()
-    const task = { controller }
-    function renew() {
+    const task = { controller, renew, questionUntil: 0 }
+    function renew(delay = 120000) {
       clearTimeout(task.timeout)
       task.timeout = setTimeout(() => {
         if (request === task) stop('Timed out. Refresh to retry.')
-      }, 120000)
+      }, delay)
     }
     renew()
     request = task
@@ -790,6 +950,8 @@
       await action(controller.signal, active, renew)
     } catch (error) {
       if (!active()) return
+      if (pendingResume?.owner === task) pendingResume = null
+      if (generation) stale = true
       restoreTranscript()
       status = ['CHAT_SETTINGS', 'CHAT_MODEL', 'CHAT_DOWNLOAD', 'PRIVATE_FILE', 'CHAT_SHARE', 'CHAT_SEARCH', 'CHAT_LIMIT', 'CHAT_ACCOUNT', 'CHAT_PREVIEW'].includes(error.code) ? error.message
         : error.status ? httpStatus(error.status)
@@ -812,6 +974,7 @@
         generation = null
         request = null
         busy = false
+        continueAnswer(task)
       }
     }
   }
@@ -1016,6 +1179,8 @@
   }
   function install(next, selected, leaf) {
     const chain = next ? messagePath(next, leaf) : []
+    if (!next || conversation?.id !== next.id) scrubAnswers()
+    liveQuestions = []
     detach()
     let index = chain.findIndex(m => m.id === selected)
     if (index < 0) {
@@ -1329,7 +1494,7 @@
     })
   }
 
-  function move(direction) {
+  function move(direction, refresh = false) {
     run('Loading conversation…', async (signal, active) => {
       let list = history
       let index = position + direction
@@ -1349,6 +1514,9 @@
       }
       const chat = await readConversation(list[index].id, signal, active)
       if (!active()) return
+      // Only a user-requested readback may reopen a still-pending prompt.
+      // A failed continuation can be claimed through a fresh 409 receipt.
+      if (refresh) acknowledged = unconfirmed = []
       show(chat, index)
       history = list
       page = target
@@ -1497,7 +1665,7 @@
       offset = 0
       split = 0
       const generationId = process.getBuiltinModule('node:crypto').randomUUID()
-      generation = { id, generationId, seenContentLength: 0 }
+      generation = { id, generationId, seenContentLength: 0, questionLimit: Date.now() + 3600000 }
       const payload = { inputs, id: parent, generationId, is_retry: retry, files: retryAssistant ? [] : uploadOrder,
         servers: selectedTools }
       const collect = toolEvents()
@@ -1513,6 +1681,7 @@
       let recovered
       const result = await session.send(id, payload, update => {
         if (!active()) return
+        liveUpdate(update)
         if (update.type === 'tool') {
           liveTools = collect(update) ?? liveTools
           return
@@ -1550,7 +1719,9 @@
 </script>
 
 <div class="workspace">
-  <div class="workspace" hidden={accountOpen || settingsOpen || filesOpen || historyOpen || modelsOpen || shareOpen}>
+  <Question question={selectedQuestion} sending={!!answering} notes={questionNote}
+    submit={submitAnswer} close={clearQuestion} {addShortcut} />
+  <div class="workspace" hidden={!!selectedQuestion || accountOpen || settingsOpen || filesOpen || historyOpen || modelsOpen || shareOpen}>
   <section class="toolbar">
     <input aria-label="Chat UI server" value={server} disabled={locked || navigating}
       oninput={e => changeServer(e.target.value)} />
@@ -1558,11 +1729,17 @@
     <button class="compact" onclick={connect} disabled={navigating || !server.trim()}>Connect</button>
     <button class="compact" onclick={cancel} disabled={(!busy && !canStop) || choosing}>{canStop ? 'Stop' : 'Cancel'}</button>
   </section>
-  <p class="hint">{status}</p>
+  <p class="hint" hidden={!!currentQuestion}>{status}</p>
+  <section hidden={!currentQuestion}>
+    <p>{'Input requested · ' + caption(currentQuestion?.server || 'Assistant') + '   /   ' + openQuestions.length}</p>
+    <button class="compact" hidden={openQuestions.length < 2} disabled={!!answering}
+      onclick={() => questionIndex = (questionIndex + 1) % openQuestions.length}>Next request</button>
+    <button disabled={!!answering || !!pendingResume || (busy && !generation)} onclick={ask}>View request</button>
+  </section>
   <section>
     <button class="compact" onclick={() => move(-1)} disabled={navigating || (page === 0 && position <= 0)}>Newer chat</button>
     <button class="compact" onclick={() => move(1)} disabled={navigating || (!more && position + 1 >= history.length)}>Older chat</button>
-    <button class="compact" onclick={() => move(0)} disabled={navigating || !conversation}>Refresh</button>
+    <button class="compact" onclick={() => move(0, true)} disabled={navigating || !conversation}>Refresh</button>
     <p>{connected ? (filter ? 'Results' : 'Page ' + (page + 1)) + '   ·   ' + (position + 1) + ' of ' + history.length : 'Disconnected'}</p>
     <button class="compact" onclick={() => { setAttachments(attachments.slice(0, -1)); status = 'Last attachment removed' }}
       disabled={busy || !attachments.length}>Remove last</button>

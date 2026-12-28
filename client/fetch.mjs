@@ -5,6 +5,9 @@ import { upstreamRead } from "./upstream-read.mjs";
 const revision = "d5bc26d235f2f4c887d401201557d997830e82cf";
 const remote = "https://raw.githubusercontent.com/huggingface/chat-ui/" + revision + "/";
 const pins = {
+    "src/lib/types/McpElicitation.ts": "6d38b0fc68b28e3479a30d388b49e78eab7e8ec3d749d64d889ba105cb9395de",
+    "src/lib/utils/elicitationDate.ts": "e04aa17c22da0d13d67c1f4b6e878c54935acf7f65aee9e14709ddfb42045a24",
+    "src/lib/server/mcp/elicitationSchema.ts": "b928c1bd7483296bf884ca5d760e2e2174e115ef175ddf71c9b9992362e1d967",
     "src/lib/utils/streamReconnect.ts": "f3603392a7d68d71031515045516146c935ff4387e23e0071304c774c1e06264",
     "src/lib/utils/mergeFinalAnswer.ts": "b81c01e8f1c4f06f7cbce318b3d173785d0e9d24f6be4c5e4ced9a266605c317",
     "src/lib/constants/mime.ts": "b3d3012d92c5eca51e449eb2b1262f5a5dafb5ae803143fbf7863339efa9b112",

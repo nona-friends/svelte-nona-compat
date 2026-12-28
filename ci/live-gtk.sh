@@ -456,3 +456,25 @@ expect_viewpoint Orchard
 scrot -o "$dir/share-imported.png"
 close_client
 echo 'PASS native sharing, guest branch preview and independently owned MongoDB import'
+
+# Seed one pending tool form in an independent guest's empty conversation.
+# Exercise Chat UI's own elicitation handler and inspect the record before
+# and after confirmation. No producer owns this fixture or resumes from it.
+export NONA_CHAT_COOKIE="hf-chat=$(cat /proc/sys/kernel/random/uuid)"
+qid=$(node ci/check_questions.mjs seed)
+[[ $qid =~ ^[0-9a-f]{24}$ ]]
+open_client "$base" "$dir/question.log"
+wait_for_text "Weather station $qid"
+press_at 842 101
+wait_for_text "Choose a city $qid"
+paste_share_field 470 596 "Paris $qid"
+press_at 98 701
+wait_for_text "Action · accept"
+grep -Fq "\"city\": \"Paris $qid\"" "$log/copied.txt"
+scrot -o "$dir/question-review.png"
+node ci/check_questions.mjs prepared "$qid"
+press_at 98 701
+node ci/check_questions.mjs resolved "$qid"
+wait_for_text "Station refreshed $qid"
+close_client
+echo 'PASS native question confirmation and exact Chat UI database resolution'

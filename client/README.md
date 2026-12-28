@@ -65,8 +65,9 @@ switch chats. Leaving a conversation closes its reader. Returning starts
 with the server's saved message and requests only later events.
 
 * Use **Stop** to ask the server to interrupt a running turn you are
-  following. Closing the window just disconnects the viewer. A turn waiting
-  for input can continue on the same connection when another client answers.
+  following. Closing the window just disconnects the viewer. If the turn is
+  waiting for input, you can [answer a request](#answer-a-request) here
+  or follow the reply when another client answers.
 * During a network interruption the client retries the subscription with
   increasing delays. **Refresh** reads a fresh snapshot after the retry
   limit or a server refusal. The final text comes from another server read.
@@ -76,8 +77,8 @@ with the server's saved message and requests only later events.
   sending again.
 
 This requires the deployment's turn event stream and a writable session.
-The account-wide activity feed, local interaction with input requests and
-recovery of unsubmitted drafts across a process restart remain open.
+The account-wide activity feed and recovery of unsubmitted drafts across
+a process restart remain open.
 
 ### Model directory
 
@@ -280,6 +281,46 @@ arguments and restricts previews to two visible text outputs per call.
 Treat these previews as sensitive. Filtering common credential patterns
 cannot guarantee that arbitrary tool output is safe to share.
 
+### Answer a request
+
+In a writable chat, **Input requested** identifies a tool or assistant
+waiting for a response on the current branch. Choose **Next request** if
+several are pending, then **View request**. Check who is asking and why.
+The requesting service can receive your answer. Never enter credentials.
+
+1. Use **Prior field** and **Next field** to inspect the whole form.
+   **Reset field** restores its original value. For a choice, use
+   **Next option** and **Select option**. You can select several items
+   when allowed. If offered, select **Other** and type your own answer.
+2. Choose **Review answer** to check required fields, formats and limits.
+   Read the values, including defaults, then use **Go back** to edit or
+   **Submit answer** to send. For a link, check the destination and any
+   warnings. The client never opens the URL. Use **Mark complete** and
+   confirm only if you already completed the requested action elsewhere.
+3. **Decline** and **Dismiss** each ask for confirmation and send a
+   decision without your form values. **Back to chat** closes the panel
+   without responding and discards edits to the form. Your message draft
+   stays in the composer.
+
+Fields can ask for text, an email address, a URI, a number, a yes/no
+response or a choice. Enter dates as `2027-03-15` and local dates with
+times as `2027-03-15T10:30`. Check the UTC time in the review. Tool forms
+can have up to 32 fields and 100 options per choice. Text and selected
+values together can use up to 10,000 UTF-16 units. **Other** allows up to
+200. Individual fields can have tighter limits.
+
+A request may expire or be answered elsewhere. An earlier answer stands
+if the server reports a conflict. The client continues the same turn
+only when the server requests it. If delivery is uncertain, **Refresh**
+the conversation before trying again. If a continuation fails after
+the server saved your answer, refresh and check whether the question is
+still open. Confirm it again only to continue with the saved answer.
+
+Real ML Assistant chats, managed conversations and bearer sessions remain
+read-only. The [local GTK scenario](../ci/questions.sh) simulates an
+assistant question in an ordinary writable chat. Review tasks, payments,
+budget changes and publishing approvals are unsupported.
+
 ### Account
 
 Choose **Account** to see the server address, deployment name, profile
@@ -346,7 +387,8 @@ npm test
 ```
 
 These commands build the JavaScript entries and run the headless checks,
-including [attachment preview tests](preview.test.mjs). For the native
+including [form validation](elicitation.test.mjs), [answer and continuation
+requests](answers.test.mjs) and [attachment previews](preview.test.mjs). For the native
 application, follow the [Linux build instructions](../README.md#build-from-source).
 The client needs Nona's `--module` flag and `bash ci/image.sh` builds
 the companion `out/chat-image` executable.
@@ -364,6 +406,8 @@ Include that license with any distributed bundle containing the upstream code.
 | `utils/generationState.ts` and `types/MessageUpdate.ts` | Detect active assistant generations and wait for a cancelled turn to settle. |
 | `utils/streamReconnect.ts` | Calculates the delay before a new subscription attempt. |
 | `utils/mergeFinalAnswer.ts` | Reconciles the streamed text with final answers, including tool calls and interruptions. |
+| `types/McpElicitation.ts` and `server/mcp/elicitationSchema.ts` | Limit alternative answers and validate response values against the fields requested by the server. |
+| `utils/elicitationDate.ts` | Formats date and time defaults for editing. |
 | `utils/tree/addSibling.ts` | Appends an alternative and updates the parent message's children. |
 | `stores/composerDrafts.ts` | Saves a draft on leaving a conversation and retrieves it on return. |
 | `constants/mime.ts` | Defines allowed text and image media types. |

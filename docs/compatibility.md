@@ -95,8 +95,7 @@ exercise split UTF-8, skipped and repeated sequences, terminal events,
 initial writer registration and delayed final persistence. The [hosted
 check](../ci/live-gtk.sh) pauses CPU generation twice to compare the native
 transcript with server snapshots and the MongoDB event log. Hosted results
-are still required. Cross-chat activity, user input and extended waits
-need further coverage.
+are still required. Cross-chat activity and extended waits need further coverage.
 
 **Model directory, partial.** The [GTK scenario](../ci/models.sh) searches
 six models, pages through [cards](model-list.png), inspects provider and
@@ -131,6 +130,31 @@ without a second call. [Selection tests](../client/tools.test.mjs) cover
 retries, disabled choices, ambiguous names and session isolation.
 [Rendering tests](../client/tool-display.test.mjs) cover failure, progress
 and preview limits. Custom servers, OAuth and full tool views remain open.
+
+**Requests for input, partial.** The [native form](../client/Question.svelte)
+handles requests on the selected branch from saved messages, a live reply
+or a replay. The client uses the pinned [answer validator][u100].
+[Form tests](../client/elicitation.test.mjs) cover defaults, formats, limits,
+alternative choices, expiry and matching a resolution to its request.
+[HTTP tests](../client/answers.test.mjs) exercise answer bodies, conflicts,
+invalid receipts and a continuation that only the issuing session can use once.
+
+The [GTK scenario](../ci/questions.sh) uses an [isolated HTTP fixture](../ci/questions.py).
+It asks for a route, [reviews the values](questions.png), simulates an
+earlier answer and expects one continuation of the original message.
+After restart it checks the saved result. It also declines a simulated
+assistant question received over SSE, dismisses a URL without visiting it
+and answers a tool while the original message request is still open.
+Run `SCENARIO=questions bash ci/desktop.sh` with the desktop build and
+checksums in place. A separate conversation tests recovery after HTTP 503.
+Only a manual refresh and a second confirmation can obtain a new receipt.
+
+The [hosted check](../ci/check_questions.mjs) seeds a pending form for a
+fresh guest, sends the reviewed value through the pinned Chat UI handler
+and checks MongoDB before and after submission. A change to an earlier
+message verifies the client's fresh read. This check still needs hosted
+evidence. The seeded form has no active producer. Live MCP input with
+the upstream tool service and ML Assistant integration remain open.
 
 **Files and exports, partial.** The [GTK check](../ci/downloads.sh) saves
 a branching conversation trace, an [attachment](attachment.png) and an
@@ -252,15 +276,18 @@ each level. [buildSubtree][u2] by itself ends at the selected node.
 | --- | --- | --- |
 | MCP management · [manager][u63], [server card][u64], [configured list][u65], [selection][u66] | Open. Configured and custom servers, selection, health, OAuth authorization and disconnection depend on the deployment. | Add a disposable server, cancel authorization, reconnect, test health and disable it. Verify deselected tools stay out of the next request. |
 | Reasoning and tool calls · [summary][u67], [details][u68], [event types][u43] | Open. Render ongoing steps, results, errors and collapsible history. The server invokes the tools. | Expand a completed reasoning and tool sequence. Compare arguments and results. Repeat with a tool failure and confirm the error stays visible after reload. |
-| Requests for input · [form][u69], [question][u70], [response][u71] | Open. A tool can request a form or URL. A paused turn may need a client continuation or be resumed by the server. | Check required inputs, alternative text, decline and dismissal. Submit a valid response once and verify a single continuation after reconnecting. |
+| Requests for input · [form][u69], [question][u70], [response][u71] | Verification pending. The native panel offers form review, link inspection, acceptance, decline and dismissal in writable chats. Real ML Assistant sessions remain read-only. | On a disposable deployment, answer a blocking tool and a paused one. Reconnect after an answer from a second client and check for a single continuation. Confirm that expired requests and requests on another branch cannot be answered. |
 | Artifacts · [formats][u72], [panel][u73], [links][u74] | Open. HTML, SVG, code, Markdown, React and Mermaid can have versioned output. Interactive previews require an isolation boundary. | Compare versions and diffs, download a known version, check wrap and fullscreen. Cancel an external link and verify no outside navigation occurs. |
 | Annotation and deployment · [screenshot][u75], [deploy dialog][u76], [Spaces API][u77] | Open. Annotated previews attach to a draft. Publishing is an explicit authenticated operation for HTML, SVG, React and Mermaid. | Attach an annotated screenshot, cancel deployment and confirm no upload. Use a test destination to check authorized create and update paths independently. |
 
 ## ML Intern and externally managed sessions
 
 The [ML Intern preset][u78] is selected at upstream build time.
-The deployment also supplies eligible models and tools. Check this surface
-separately from ordinary chat.
+The deployment also supplies eligible models and tools. The native client
+treats ML Assistant conversations as read-only. The simulated assistant
+question in the GTK fixture uses an ordinary writable conversation.
+Review tasks, payments, budget changes and publishing approvals remain
+outside the native request panel.
 
 | Area and upstream evidence | Native gap and service boundary | Acceptance check |
 | --- | --- | --- |
@@ -298,6 +325,15 @@ separately from ordinary chat.
 * Initial responses use `application/jsonl`. [Reattachment][u45]
   uses `text/event-stream`, a message or generation identifier and a sequence
   cursor. Keep it separate from the cross-conversation activity feed.
+* [Answering an input request][u71] posts JSON to
+  `/conversation/{id}/elicitation` with `elicitationId`, `action` and,
+  for an accepted form, `content`. Assistant answers also carry the
+  current tool selection. A structured HTTP 409 with `answered` preserves
+  the earlier decision. Follow the [server's continuation flag][u101].
+  With `resume: false`, follow the original turn. With `resume: true`,
+  submit one multipart request for the paused MCP call, with the existing
+  message ID, `resumeElicitationId` and a new `generationId`. Omit new
+  input and files. An empty continuation stream requires a fresh read.
 * Model inference, routing, persistent storage, tool execution, permission
   checks and external deployments remain server responsibilities. Native
   acceptance needs evidence that the client displays their actual outcomes.
@@ -401,3 +437,5 @@ separately from ordinary chat.
 [u97]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/routes/slack/view/%5Bid%5D/%2Bserver.ts
 [u98]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/APIClient.ts
 [u99]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/server/files/uploadFile.ts
+[u100]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/server/mcp/elicitationSchema.ts
+[u101]: https://github.com/huggingface/chat-ui/blob/d5bc26d235f2f4c887d401201557d997830e82cf/src/lib/utils/sendElicitationAnswer.ts

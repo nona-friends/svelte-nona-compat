@@ -366,6 +366,15 @@ export function createClient(base, options = {}) {
         if (response.body) try { await response.body.cancel() } catch {}
         return true
       }
+      // Only this route can return a usable receipt with HTTP 409. Ignore
+      // the server's error text, which can contain private form data.
+      if (init.elicitation && response.status === 409) {
+        const result = await readBody(response, undefined, false, { remaining: 16384 })
+        if (result?.ok !== false || !result.answered) throw httpError(409)
+        requireShape(!closed, 'Chat UI session is closed')
+        jar.update(response.headers, url.pathname.replace(/\/+$/, '') + path)
+        return { conflict: true, receipt: result.answered }
+      }
       if (!response.ok) throw httpError(response.status)
       if (init.logout) throw new Error('Unconfirmed sign-out')
       if (init.sse) requireShape(response.status === 200 &&
@@ -380,6 +389,7 @@ export function createClient(base, options = {}) {
     }
     // The download reader takes ownership of the raw response stream.
     if (init.download) return response
+    if (init.elicitation) return { receipt: await readBody(response, undefined, false, { remaining: 16384 }) }
     return readBody(response, onChunk, method === 'PATCH' || init.allowEmpty, budget, init.completeChat)
   }
 
@@ -425,6 +435,7 @@ export function createClient(base, options = {}) {
     return conversation(unpack(await request('/api/v2/conversations/' + id, signal, { completeChat: true })), id)
   }
   const profile = settingsApi(request, unpack, !!token)
+  const continuations = new WeakMap()
   return {
     address: root, disconnect,
     ...accountApi(request, unpack, !!token, root),
@@ -432,6 +443,52 @@ export function createClient(base, options = {}) {
     ...sharingApi(request, unpack, !!token, objectId, shareId, get, root),
     ...modelApi(request, unpack, !!token, objectId, get, profile.settings),
     ...downloadsApi(request, objectId, shareId, !!token),
+    async answer(id, question, answer, servers, signal) {
+      requireShape(!token && typeof id === 'string' && objectId.test(id), 'Choose an owned conversation')
+      const { elicitationId, action, content } = answer
+      requireShape(typeof elicitationId === 'string' && uuid.test(elicitationId) &&
+        elicitationId === question.elicitationId && ['accept', 'decline', 'cancel'].includes(action) &&
+        (content === undefined || (action === 'accept' && question.mode === 'form' && content !== null &&
+          typeof content === 'object' && !Array.isArray(content))), 'Invalid question response')
+      const selection = toolSelection(catalog, servers)
+      const assistant = question.source === 'assistant'
+      const { receipt, conflict } = await request('/conversation/' + id + '/elicitation', signal, {
+        method: 'POST', elicitation: true,
+        body: JSON.stringify({ elicitationId, action, content, ...(assistant ? selection : {}) })
+      })
+      requireShape(receipt && (conflict ? ['accept', 'decline', 'cancel'].includes(receipt.action) : receipt.ok === true) &&
+        typeof receipt.resume === 'boolean' && (!assistant || !receipt.resume) &&
+        (receipt.messageId === undefined || (typeof receipt.messageId === 'string' && uuid.test(receipt.messageId) &&
+          (question.messageId === 'live' || question.messageId === receipt.messageId))),
+        'Invalid Chat UI question receipt')
+      const result = { already: !!conflict, resume: receipt.resume, action: conflict ? receipt.action : action }
+      if (receipt.resume) {
+        const messageId = receipt.messageId ?? question.messageId
+        requireShape(typeof messageId === 'string' && uuid.test(messageId), 'Missing parked message')
+        continuations.set(result, { id, messageId, elicitationId, selection })
+      }
+      return result
+    },
+    async resume(receipt, generationId, onEvent, signal) {
+      const parked = continuations.get(receipt)
+      requireShape(parked && typeof generationId === 'string' && uuid.test(generationId),
+        'Expected an unused continuation for this session')
+      continuations.delete(receipt)
+      const boundary = '----NonaChatUI' + crypto.randomUUID().replaceAll('-', '')
+      const data = JSON.stringify({ id: parked.messageId, resumeElicitationId: parked.elicitationId,
+        generationId, is_retry: false, is_continue: false, ...parked.selection })
+      const body = '--' + boundary + '\r\nContent-Disposition: form-data; name="data"\r\n\r\n' +
+        data + '\r\n--' + boundary + '--\r\n'
+      const stream = updates(onEvent, signal)
+      let received = false
+      await request('/conversation/' + parked.id, signal, {
+        method: 'POST', body, type: 'multipart/form-data; boundary=' + boundary,
+        onChunk(chunk) { if (chunk.length) received = true; stream.push(chunk) }
+      })
+      // When another client already claimed the continuation, upstream
+      // sends an empty stream. Read the existing turn instead of retrying.
+      return received ? stream.result() : null
+    },
     get,
     async replay(id, message, onEvent, backoff, signal) {
       requireShape(typeof id === 'string' && objectId.test(id), 'Invalid Chat UI ID')

@@ -6,6 +6,15 @@ Connect to a Chat UI deployment, find and rename conversations, edit a question,
 retry an answer, preview attachments or start a new chat. The [compatibility matrix](docs/compatibility.md)
 tracks the remaining work, including OIDC login, tool authorization and model configuration.
 
+When a tool needs input, choose [View request](client/README.md#answer-a-request)
+to inspect its form or link. Review the response before sending it,
+decline the request or dismiss it. The client displays links without
+opening them. The [GTK scenario](ci/questions.sh) uses a local test server
+for tool requests and a simulated assistant question. ML Assistant chats
+remain read-only. Verification on the pinned deployment is still pending.
+
+![Reviewing a tool response before submission in GTK](docs/questions.png)
+
 Open **Files**, select an attachment and choose [Preview file](client/README.md#preview-an-attachment).
 Read text page by page or zoom and pan a PNG or JPEG. You can check a local
 snapshot before sending it or inspect a file on the selected branch without
@@ -81,7 +90,7 @@ checks that disabling the server keeps it out of the next turn.
 
 ![A tool result recovered in the native chat window](docs/tools.png)
 
-The [network check](ci/network.sh) passed on Ubuntu 24.04 in WSL 1 with GTK
+An earlier [network check](ci/network.sh) passed on Ubuntu 24.04 in WSL 1 with GTK
 4.14.5 and Nona 0.38.0. A separate [test service](ci/fixture.py) checks the
 session cookie, model, parent and stop point. It waits for GTK to show the
 first token before finishing the reply. It checks HTTP 503 recovery, a
@@ -157,7 +166,8 @@ The preparation step verifies the pinned upstream files and Apache 2.0
 license. `npm test` builds both entries, drives the compiled components
 through an in-memory GUI and checks editor identity, independent drafts,
 navigation, insertion, asynchronous updates and cleanup. It also tests the
-API client over loopback HTTP, [preview limits](client/preview.test.mjs)
+API client over loopback HTTP, [request forms](client/elicitation.test.mjs),
+[answer handling](client/answers.test.mjs), [preview limits](client/preview.test.mjs)
 and image lifetimes in the [renderer probe](probe.js).
 `npm run test:consumer` installs the package in a fresh project and builds
 both the counter and PNG examples below. The same `out/probe.js` can be compiled for

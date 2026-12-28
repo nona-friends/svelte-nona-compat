@@ -72,6 +72,20 @@ function delay(ms, signal) {
   })
 }
 
+// conversationRequest.ts resumes a parked tool call in its original message.
+// Later answers may already exist, including on another branch. Only a live
+// turn pointer takes priority over the usual last-assistant fallback.
+export function activeTurn(chat) {
+  if (!Array.isArray(chat?.messages)) return
+  const state = chat.turnState
+  if (typeof state?.messageId === 'string' && state.messageId &&
+      ['running', 'waiting', 'awaiting_input'].includes(state.status)) {
+    const active = chat.messages.find(m => m.from === 'assistant' && m.id === state.messageId)
+    if (active) return active
+  }
+  return chat.messages.findLast(m => m.from === 'assistant')
+}
+
 export async function replayStream(request, id, message, onEvent, backoff, signal) {
   let cursor = message?.materializedSeq ?? 0
   valid(message?.from === 'assistant' && typeof message.id === 'string' && message.id.length > 0 &&
@@ -212,10 +226,12 @@ export function toolEvents() {
 export function replayMessage(source) {
   const collect = toolEvents()
   let tools = []
+  const questions = []
   let state
   const message = { ...source }
   for (const row of source.updates ?? []) {
     if (row.type === 'tool') tools = collect(row) ?? tools
+    if (row.type === 'elicitation') questions.push(row)
     if (row.type === 'turnState') state = row
   }
   return update => {
@@ -227,11 +243,13 @@ export function replayMessage(source) {
       })
     } else if (update.type === 'turnState') state = update
     else if (update.type === 'tool') tools = collect(update) ?? tools
+    else if (update.type === 'elicitation') questions.push(update)
     else if (update.type === 'routerMetadata') message.routerMetadata = { model: update.model }
     else if (update.type === 'file') {
       const files = Array.isArray(message.files) ? message.files : []
       if (files.length < 100) message.files = [...files, { name: update.name }]
     } else return
-    return { ...message, updates: state ? [...tools, state] : tools }
+    const updates = questions.length ? [...tools, ...questions] : tools
+    return { ...message, updates: state ? [...updates, state] : updates }
   }
 }
