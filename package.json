@@ -1,8 +1,16 @@
 {
   "name": "svelte-nona-compat",
   "version": "0.1.0",
-  "private": true,
+  "description": "Svelte 5 renderer and build tools for native GTK applications on Nona",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nona-friends/svelte-nona-compat.git"
+  },
   "type": "module",
+  "engines": {
+    "node": ">=22.22.3"
+  },
+  "private": true,
   "exports": {
     ".": "./src/index.js",
     "./image": "./src/image.js",
@@ -20,7 +28,12 @@
   },
   "dependencies": {
     "acorn": "8.19.2",
-    "esbuild": "0.25.10",
+    "esbuild": "0.25.10"
+  },
+  "peerDependencies": {
+    "svelte": "5.53.7"
+  },
+  "devDependencies": {
     "svelte": "5.53.7"
   }
 }

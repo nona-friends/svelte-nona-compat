@@ -3,6 +3,7 @@ import { registerImage, retainImage } from './src/image-source.js'
 import App from './client/App'
 import Deferred from './tests/Deferred.svelte'
 import Image from './tests/Image.svelte'
+import Layout from './tests/Layout.svelte'
 import Password from './tests/Password.svelte'
 import { check } from './client/check.js'
 import { caption, chunk, chunkSize } from './client/display.js'
@@ -65,7 +66,7 @@ class Window {
     this.escape = () => fn({ type: 'shortcut', keyval, modifiers })
     return () => { this.escape = null }
   }
-  dispose() { this.root.dispose(); disposals++ }
+  dispose() { this.root?.dispose(); disposals++ }
 }
 
 function visible() {
@@ -85,6 +86,89 @@ function button(label) {
   if (exact) return exact
   assert(buttons.length === 1, 'Missing or ambiguous button ' + label + ' in ' + view())
   return buttons[0]
+}
+
+function thrown(run) {
+  try { run() } catch (error) { return error }
+  throw new Error('Expected operation to fail')
+}
+
+function checkFailedMounts() {
+  for (const stage of ['props', 'component', 'focus', 'setRoot', 'open']) {
+    const before = disposals
+    const failure = new Error('Rejected ' + stage)
+    const fail = () => { throw failure }
+    let closed = 0, destroyed = 0
+    const image = registerImage('/proc/self/fd/20', () => { closed++ })
+    class TestWindow extends Window {
+      setRoot(root) {
+        if (stage === 'setRoot') fail()
+        return super.setRoot(root)
+      }
+      open() { if (stage === 'open') fail() }
+    }
+    class TestElement extends Element {
+      on(event, fn) {
+        // By now the image has been retained and the first input
+        // listener installed, but their parent has no native widget.
+        if (stage === 'focus' && event === 'focus') fail()
+        return super.on(event, fn)
+      }
+    }
+    const error = thrown(() => mount({ Window: TestWindow, Element: TestElement },
+      stage === 'component' ? fail : Layout, {
+        props() {
+          if (stage === 'props') fail()
+          return { src: image.src, onDispose: () => { destroyed++ } }
+        }
+      }))
+    image.dispose()
+    win.close({ type: 'close' })
+    assert(error === failure, 'Lost mount error at ' + stage)
+    assert(disposals === before + 1 && active === 0 && closed === 1, 'Leaked resources at ' + stage)
+    assert(destroyed === (stage === 'props' || stage === 'component' ? 0 : 1), 'Wrong effect cleanup at ' + stage)
+  }
+}
+
+function checkLayoutAndDialogs() {
+  const before = disposals
+  let dialogs, destroyed = 0
+  const app = mount({ Window, Element }, Layout, {
+    props(api) {
+      dialogs = api
+      assert(thrown(() => api.chooseFile({})).message.includes('open window'), 'Dialog before open')
+      return { src: '', onDispose: () => { destroyed++ } }
+    }
+  })
+  const options = { title: 'Choose a destination' }
+  const file = Promise.resolve('/tmp/sample')
+  const cancelled = Promise.resolve(null)
+  win.chooseFile = args => { assert(args === options, 'File options lost'); return file }
+  win.chooseFolder = args => { assert(args === options, 'Folder options lost'); return cancelled }
+  assert(dialogs.chooseFile(options) === file && dialogs.chooseFolder(options) === cancelled, 'Dialog result lost')
+
+  const box = win.root.children[0]
+  const input = box.children[0]
+  input.focus()
+  assert(box.props.padding === 8 && box.props.radius === 8 && box.props.background === '#edf5f6', 'Missing toolbar')
+  button('Workspace').listener()
+  assert(box.props.padding === 0 && box.props.radius === 0 && box.props.background === '#00000000' &&
+    box.props.height === 'fill', 'Toolbar styling survived the class change')
+  button('Plain').listener()
+  assert(box.props.height === 'auto', 'Plain box retained workspace height')
+  button('Row').listener()
+  const row = win.root.children[0]
+  assert(box.disposed && row.kind === 'row' && row.children[0] === input, 'Flex did not preserve the editor')
+  button('Plain').listener()
+  const column = win.root.children[0]
+  assert(row.disposed && column.kind === 'column' && column.children[0] === input &&
+    win.focused === input, 'Returning to a column lost the editor')
+  app.unmount()
+  app.unmount()
+  assert(thrown(() => dialogs.chooseFile(options)).message.includes('open window'), 'File chooser after close')
+  assert(thrown(() => dialogs.chooseFolder(options)).message.includes('open window'), 'Folder chooser after close')
+  assert(thrown(() => dialogs.addShortcut(1, 0, () => {})) instanceof TypeError, 'Shortcut after close')
+  assert(destroyed === 1 && disposals === before + 1 && active === 0, 'Layout leaked resources')
 }
 
 function checkImages() {
@@ -227,6 +311,9 @@ setTimeout(() => {
     assert(lines.some(line => line.includes('image Sunset')), 'Missing accessible image trace')
     assert(!lines.some(line => line.includes('/proc/self/fd/')), 'Image path in native trace')
     assert(disposals === 4 && active === 0, 'Image window leaked')
+    checkFailedMounts()
+    checkLayoutAndDialogs()
+    console.log('PASS renderer mount rollback, class changes and dialog lifetime')
     console.log('PASS client interactions and teardown')
   }, 0)
 }, 0)

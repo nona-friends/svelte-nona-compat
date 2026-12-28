@@ -1,7 +1,9 @@
-name: Native GTK client
+name: Native GTK and compat release
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    tags: ['v0.1.0']
 
 permissions:
   contents: read
@@ -47,6 +49,7 @@ jobs:
       - name: Exercise the GTK window through X11
         run: |
           sudo apt-get install -y --no-install-recommends libgtk-4-1 fonts-dejavu-core fonts-noto-color-emoji xvfb xauth openbox xdotool dbus-x11 scrot xclip
+          bash ci/consumer-gtk.sh 2>&1 | tee out/receipts/consumer-gtk.log
           bash ci/desktop.sh 2>&1 | tee out/receipts/desktop.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -70,6 +73,7 @@ jobs:
           path: |
             out/svelte-nona-compat-*.tgz
             out/svelte-nona-compat-*.tgz.sha256
+            out/consumer-receipt.json
           if-no-files-found: error
           retention-days: 7
 
@@ -120,3 +124,63 @@ jobs:
             out/upstream/*.txt
             out/upstream/frames/*.txt
           retention-days: 7
+
+  assemble:
+    needs: [desktop, upstream]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.9.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: compat-package
+          path: out
+      - name: Verify the tested package against the checkout and prepare assets
+        run: |
+          node ci/assemble-release.test.mjs
+          node ci/assemble-release.mjs
+          (cd release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svelte-nona-compat-v0.1.0
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: assemble
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.1.0' && github.repository == 'nona-friends/svelte-nona-compat'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: svelte-nona-compat-v0.1.0
+          path: release
+      - name: Publish only the verified package and check the downloaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$(jq -r .source_commit release/manifest.json)" = "$GITHUB_SHA"
+          (cd release && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          gh release download "$GITHUB_REF_NAME" --dir published
+          (cd published && sha256sum -c SHA256SUMS)
+          diff -qr release published

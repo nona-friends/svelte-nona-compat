@@ -51,30 +51,53 @@ function properties(node, kind) {
   if (node.type === 'table') {
     return { background: '#edf5f6', padding: 10, radius: 8, align: 'stretch' }
   }
-  const box = { gap: kind === 'row' ? 10 : 6, align: 'stretch', width: 'fill' }
-  if (p.class === 'workspace') box.height = 'fill'
-  if (p.class === 'toolbar') {
-    box.background = '#edf5f6'
-    box.radius = 8
-    box.padding = 8
+  // Element.update merges a patch. Reset every class-dependent property
+  // explicitly when a toolbar or a filling workspace becomes a plain box.
+  const toolbar = p.class === 'toolbar'
+  return {
+    gap: kind === 'row' ? 10 : 6, align: 'stretch', width: 'fill',
+    height: p.class === 'workspace' ? 'fill' : 'auto',
+    background: toolbar ? '#edf5f6' : '#00000000', radius: toolbar ? 8 : 0, padding: toolbar ? 8 : 0
   }
-  return box
 }
 
 // A framework node keeps its Element across commits, including focused entries.
 // Bind the callbacks once and read current props whenever the native event fires.
-export function scene(gui, options) {
+export function scene(gui, options, destroy) {
   const { trace, ...windowOptions } = options
   let live = []
   let closed = false
+  let attached = false
   let opened = false
   let dispatch
-  let destroy
   const root = { type: 'column', props: {}, children: [] }
   const win = new gui.Window({
     ...windowOptions,
     onEvent(event) { if (event.type === 'close') unmount() }
   })
+
+  // Element.kind is immutable. A div gaining or losing the flex class
+  // needs a new container. Attach it first so it has the same window
+  // owner as the children we transfer, including focused editors.
+  function replaceBox(node, kind, props, children) {
+    const parent = node.parent
+    const old = node.widget
+    const next = new gui.Element(kind, props, [])
+    const siblings = parent.last.map(child => child === old ? next : child)
+    try {
+      parent.widget.setChildren(siblings)
+      old.setChildren([])
+      next.setChildren(children)
+    } catch (error) {
+      parent.widget.setChildren(parent.last)
+      old.setChildren(node.last)
+      next.dispose()
+      throw error
+    }
+    parent.last = siblings
+    node.widget = next
+    old.dispose()
+  }
 
   function sync(node, seen) {
     const kind = node.type === 'input' && node.props.type === 'password' ? 'password' :
@@ -95,6 +118,9 @@ export function scene(gui, options) {
       }
     }
 
+    // Track the node before registering listeners. A failed initial render
+    // must release even those leaves whose parent was never constructed.
+    seen.push(node)
     if (kind === 'image' && props.src !== node.previous?.src) {
       const image = retainImage(props.src)
       try {
@@ -122,6 +148,7 @@ export function scene(gui, options) {
           const change = node.props.onChange
           dispatch(() => { if (change) change({ target: { value: event.text } }) })
         })
+        node.off = stopInput
         // Remember the last editor of each switchable panel. Keep references
         // to framework nodes only, as native descendants are disposed on hide.
         const stopFocus = widget.on('focus', () => {
@@ -132,6 +159,8 @@ export function scene(gui, options) {
         })
         node.off = () => { stopInput(); stopFocus() }
       }
+    } else if (node.kind !== kind) {
+      replaceBox(node, kind, props, children)
     } else {
       const patch = {}
       for (const key of Object.keys(props)) {
@@ -145,7 +174,6 @@ export function scene(gui, options) {
     node.previous = props
     node.last = children
     node.kind = kind
-    seen.push(node)
     return node.widget
   }
 
@@ -198,18 +226,27 @@ export function scene(gui, options) {
     try {
       destroy()
     } finally {
-      for (const n of live) if (n.off) n.off()
-      live = []
-      win.dispose()
-      if (trace) console.log('CLOSED')
+      try {
+        for (const n of live) if (n.off) n.off()
+        // Until setRoot succeeds the window owns none of these elements.
+        // Dispose each unattached root once. Nona recurses into its children.
+        if (!attached) {
+          for (const n of live) if (n.widget && !n.parent?.widget) n.widget.dispose()
+        }
+      } finally {
+        live = []
+        win.dispose()
+        if (opened && trace) console.log('CLOSED')
+      }
     }
   }
 
-  function open(run, teardown) {
+  function open(run) {
     dispatch = run
-    destroy = teardown
-    commit()
-    win.setRoot(root.widget).open()
+    sync(root, live)
+    win.setRoot(root.widget)
+    attached = true
+    win.open()
     opened = true
     if (trace) {
       report()
@@ -234,5 +271,5 @@ export function scene(gui, options) {
       if (opened && !closed) dispatch(() => callback(event))
     })
   }
-  return { root, commit, open, chooseFile, chooseFolder, addShortcut }
+  return { root, commit, open, unmount, chooseFile, chooseFolder, addShortcut }
 }

@@ -1,6 +1,6 @@
 import { template_effect as templateEffect } from 'svelte/internal/client'
 export {
-  push, pop, get, set, state, proxy, derived, prop, user_effect, update, update_pre
+  push, pop, get, set, state, proxy, derived, prop, user_effect, update, update_pre, clsx
 } from 'svelte/internal/client'
 
 // A compiled component registers its effects synchronously during construction.
